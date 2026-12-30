@@ -64,6 +64,9 @@ const FRAGMENT_PARS = /* glsl */`
 ${COMMON}
 uniform sampler2D uGrain, uClump, uFoam, uSandMap, uSolid, uState, uSurface, uCaustic;
 uniform float uDamp, uTime; uniform vec3 uSunDir;
+#ifdef SAND_PHOTO
+uniform sampler2D uTint;
+#endif
 varying vec3 vWP; varying vec3 vTP; varying vec3 vWN; varying float vOcc;
 #ifdef SAND_OBJECT
 varying float vCore;
@@ -134,8 +137,14 @@ const FRAGMENT_ALBEDO = /* glsl */`
   float macro = texture2D(uClump, vWP.xz * 0.043).a * 0.6 + texture2D(uClump, vWP.xz * 0.19 + 0.4).a * 0.4;
   dry = mix(dry * vec3(0.90, 0.87, 0.84), dry * vec3(1.07, 1.08, 1.10), smoothstep(0.3, 0.7, macro));
   vec3 col = mix(dry, damp, sWet * (0.86 + 0.14 * clump.a));
-  float tone = grain.a * 2.05; col *= mix(1.0, tone, mix(0.80, 0.55, sWet));
-  col *= mix(vec3(1.0), vec3(1.06, 0.98, 0.88), (grain.a - 0.5) * 1.2);
+  #ifdef SAND_PHOTO
+    // Gerçek tanelerin rengi: kuvars, amber ve koyu mineraller kum renginin üzerine çarpan olarak biner
+    vec3 tint = (texture2D(uTint, vTP.zy * 2.35).rgb * tw.x + texture2D(uTint, vTP.xz * 2.35).rgb * tw.y + texture2D(uTint, (vTP.xy * 2.35 + 0.37)).rgb * tw.z) / 0.3;
+    col *= mix(vec3(1.0), tint, mix(0.62, 0.50, sWet));
+  #else
+    float tone = grain.a * 2.05; col *= mix(1.0, tone, mix(0.80, 0.55, sWet));
+    col *= mix(vec3(1.0), vec3(1.06, 0.98, 0.88), (grain.a - 0.5) * 1.2);
+  #endif
   sCav = mix(1.0, smoothstep(-0.12, 0.62, grain.b), 0.62) * mix(1.0, 0.62 + 0.76 * clump.b, 0.30 + 0.5 * loose) * mix(1.0, 0.66 + 0.68 * fine.b, 0.35);
   col *= mix(1.0, sCav, 0.62);
   #ifdef SAND_OBJECT
@@ -202,7 +211,7 @@ const FRAGMENT_LIGHT = /* glsl */`
  */
 export function sandMaterial(kind, shared) {
   const m = new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0 });
-  m.defines = { ...m.defines, [kind]: 1 };
+  m.defines = { ...m.defines, [kind]: 1, ...(shared.uTint.value && { SAND_PHOTO: 1 }) };
   m.userData.damp = { value: 0 };
   m.customProgramCacheKey = () => kind;
   m.onBeforeCompile = (s) => {

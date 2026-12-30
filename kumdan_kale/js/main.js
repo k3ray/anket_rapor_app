@@ -9,7 +9,7 @@ import { Pipeline } from './render/post.js';
 import { fieldDepthMaterial, installSoftShadows, sandMaterial } from './render/sand.js';
 import { buildScenery } from './render/scenery.js';
 import { Sky, TIMES } from './render/sky.js';
-import { Textures } from './render/textures.js';
+import { Textures, loadSand } from './render/textures.js';
 import { DECOS, makeDeco, plastic } from './render/toys.js';
 import { Water, gridGeometry } from './render/water.js';
 import { Sound } from './app/audio.js';
@@ -39,7 +39,7 @@ class App {
   async start() {
     this.quality = chooseQuality(params.get('kalite') || remember.get('kk-kalite'));
     const q = this.quality;
-    installSoftShadows(q.shadowTaps);
+    installSoftShadows(q.shadowTaps); const sandPhoto = loadSand();
     const renderer = this.renderer = new THREE.WebGLRenderer({ canvas: $('sahne'), antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' });
     if (!renderer.extensions.has('EXT_color_buffer_float') && !renderer.extensions.has('EXT_color_buffer_half_float')) throw new Error('float-target');
     renderer.toneMapping = THREE.NoToneMapping; renderer.autoClear = false;
@@ -47,12 +47,12 @@ class App {
     renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); this.save().finally(() => location.reload()); });
     progress(0.04); await breathe();
 
-    this.textures = new Textures(renderer, q);
+    this.textures = new Textures(renderer, q, await sandPhoto);
     this.field = new SandField(q.grid);
     this.maps = new FieldMaps(renderer, this.field, this.textures, q);
     this.sky = new Sky(renderer, q);
     this.shared = {
-      ...this.maps.uniforms, uGrain: { value: this.textures.grain }, uClump: { value: this.textures.clump }, uFoam: { value: this.textures.foam }, uCaustic: { value: this.textures.caustic },
+      ...this.maps.uniforms, uGrain: { value: this.textures.grain }, uClump: { value: this.textures.clump }, uFoam: { value: this.textures.foam }, uTint: { value: this.textures.tint || null }, uCaustic: { value: this.textures.caustic },
       uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunColor: { value: new THREE.Color() }, uBounce: { value: new THREE.Color() },
     };
     progress(0.1); await breathe();

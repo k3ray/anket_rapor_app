@@ -1,4 +1,5 @@
-// Kum tanesi, pürüz, köpük, dalgacık ve ışık ağı (caustic) dokuları. Hepsi açılışta GPU'da üretilir.
+// Kum tanesi, pürüz, köpük, dalgacık ve ışık ağı (caustic) dokuları. Tane dokusu gerçek kum fotoğrafından gelir
+// (assets/doku); o yüklenemezse o da diğerleri gibi açılışta GPU'da üretilir.
 import * as THREE from '../../vendor/three.module.min.js';
 import { NOISE, Pass, target } from './glsl.js';
 
@@ -24,6 +25,16 @@ void main() {
   float t = g.y;                                       // kuvars, amber ve koyu mineral taneleri
   float tone = 0.40 + 0.22 * t; if (t > 0.955) tone = 0.88; if (t < 0.018) tone = 0.14;
   o = vec4(clamp(vec2(hx, hy) / (2.0 * e * uCells) * 0.27 + 0.5, 0.0, 1.0), clamp(h * 0.75, 0.0, 1.0), tone);
+}`;
+
+// Fotoğraftan türetilen tane rengi ve yüksekliği, üretilen dokuyla aynı düzene getirilir: eğim (rg), yükseklik (b), ton (a)
+const PHOTO = /* glsl */`
+uniform sampler2D uColor, uHeight;
+float height(vec2 uv) { return texture(uHeight, uv).r; }
+void main() {
+  float e = 1.0 / 1024.0, hx = height(vUv + vec2(e, 0)) - height(vUv - vec2(e, 0)), hy = height(vUv + vec2(0, e)) - height(vUv - vec2(0, e));
+  vec3 c = texture(uColor, vUv).rgb; c *= c;
+  o = vec4(clamp(vec2(hx, hy) * 1.25 + 0.5, 0.0, 1.0), clamp(height(vUv) * 0.62 + 0.06, 0.0, 1.0), clamp(mix(1.0, dot(c, vec3(0.2126, 0.7152, 0.0722)) / 0.3, 0.6) * 0.49, 0.0, 1.0));
 }`;
 
 const CLUMP = /* glsl */`${NOISE}
@@ -85,8 +96,19 @@ float net(vec2 uv, float time) {
 }
 void main() { float t = uTime * 0.55 + 23.0; o = vec4(clamp(vec3(net(vUv, t), net(vUv + 0.004, t), net(vUv + 0.008, t)) * 0.5, 0.0, 1.0), 1.0); }`;
 
+/** Kum fotoğrafını indirir. Ağ yoksa veya yavaşsa null döner; oyun açılışı buna takılmaz. */
+export async function loadSand(patience = 9000) {
+  const get = async (name) => {
+    const r = await fetch(new URL(`../../assets/doku/${name}.webp`, import.meta.url)); if (!r.ok) throw new Error(r.status);
+    return createImageBitmap(await r.blob(), { colorSpaceConversion: 'none' });
+  };
+  const late = new Promise((done) => { setTimeout(done, patience, null); });
+  try { return await Promise.race([Promise.all([get('kum-renk'), get('kum-yukseklik')]), late]); } catch { return null; }
+}
+
 export class Textures {
-  constructor(renderer, quality) {
+  /** @param {ImageBitmap[]|null} sand loadSand() sonucu: tane rengi ve yüksekliği */
+  constructor(renderer, quality, sand) {
     const aniso = Math.min(renderer.capabilities.getMaxAnisotropy(), quality.anisotropy);
     const make = (fragment, size, uniforms) => {
       const t = target(size, size, {
@@ -97,7 +119,11 @@ export class Textures {
       pass.render(renderer, t);
       return { t, pass };
     };
-    this.grain = make(GRAIN, 1024, { uCells: { value: 148 } }).t.texture;
+    if (sand) {
+      const [color, height] = sand.map((image) => { const t = new THREE.Texture(image); t.flipY = false; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearFilter; t.generateMipmaps = false; t.needsUpdate = true; return t; });
+      this.grain = make(PHOTO, 1024, { uColor: { value: color }, uHeight: { value: height } }).t.texture; height.dispose();
+      if (quality.tint) { color.colorSpace = THREE.SRGBColorSpace; color.minFilter = THREE.LinearMipmapLinearFilter; color.generateMipmaps = true; color.anisotropy = aniso; color.dispose(); color.needsUpdate = true; this.tint = color; } else color.dispose();
+    } else this.grain = make(GRAIN, 1024, { uCells: { value: 148 } }).t.texture;
     this.clump = make(CLUMP, 1024).t.texture;
     this.foam = make(FOAM, 1024).t.texture;
     this.ripple = make(RIPPLE, 512).t.texture;

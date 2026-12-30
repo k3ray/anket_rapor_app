@@ -26,6 +26,8 @@ export class Game {
     this.ray = new THREE.Raycaster();
     this.overlay = overlay;
     this.ghost = new THREE.Mesh(undefined, shellMaterial('#fff', 0.62)); this.ghost.visible = false; overlay.add(this.ghost);
+    // Önce yalnızca derinlik: saydam kalıbın arka yüzleri öne karışmaz
+    this.ghostDepth = new THREE.Mesh(undefined, shellMaterial('#fff', 1)); this.ghostDepth.material.colorWrite = false; this.ghostDepth.renderOrder = -1; this.ghost.add(this.ghostDepth);
     this.preview = null;
     this.tools = { kaz: makeShovel(), dok: makeBucket('#e0352b'), su: makeBucket('#1f7fd1'), duzle: makeTrowel() };
     for (const t of Object.values(this.tools)) { t.visible = false; world.add(t); }
@@ -135,7 +137,7 @@ export class Game {
   _preview(hit) {
     if (this.tool === 'kalip') {
       const plan = this._planMold(hit), item = this.store.get(plan.type, plan.n);
-      if (!item) { this.store.load(plan.type, plan.n); if (!this.plan) return; } else { this.plan = plan; this.ghost.geometry = item.geometry; }
+      if (!item) { this.store.load(plan.type, plan.n); if (!this.plan) return; } else { this.plan = plan; this.ghost.geometry = this.ghostDepth.geometry = item.geometry; }
       const g = this.ghost, p = this.plan;
       g.material.color.set(moldById[this.mold].color); g.visible = true; g.position.set(p.x, p.y + 0.02, p.z); g.rotation.y = p.rot; g.scale.setScalar(p.scale);
       return;
@@ -279,8 +281,8 @@ export class Game {
 
   _poseTool(kind, hit, dt, t) {
     const m = this.tools[kind], p = hit.point, az = this.orbit.now.az, busy = !!this.stroke, r = this.size[kind];
-    m.visible = true; m.scale.setScalar(kind === 'kaz' ? 0.75 + r * 1.3 : 0.8 + r * 0.9);
-    if (kind === 'kaz') { const w = busy ? Math.sin(t * 11) : 0; m.position.set(p.x, p.y - (busy ? 0.09 : -0.03) + 0.03 * w, p.z); m.rotation.set(0.62 + 0.10 * w, az + 0.35, 0, 'YXZ'); }
+    m.visible = true; m.scale.setScalar(kind === 'kaz' ? 0.55 + r * 1.2 : 0.7 + r * 0.8);
+    if (kind === 'kaz') { const w = busy ? Math.sin(t * 11) : 0; m.position.set(p.x, p.y - (busy ? 0.09 : -0.03) + 0.03 * w, p.z); m.rotation.set(-0.42 + 0.10 * w, az - 0.35, -0.42, 'YXZ'); }
     else if (kind === 'duzle') { m.position.set(p.x, p.y + 0.012 + (busy ? 0 : 0.10), p.z); m.rotation.set(0, az + (busy ? 0.12 * Math.sin(t * 9) : 0), 0); }
     else {
       m.position.set(p.x + Math.cos(az) * 0.34, p.y + 0.78, p.z - Math.sin(az) * 0.34); m.rotation.set(0, az, busy ? 1.95 : 0.5, 'YXZ');

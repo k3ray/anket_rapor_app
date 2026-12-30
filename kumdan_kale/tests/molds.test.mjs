@@ -65,3 +65,13 @@ test('ışın kulenin ön yüzüne çarpar', () => {
   assert.ok(t > 2.4 && t < 2.8, String(t));
   assert.equal(grid.raycast(3, 0.6, 3, 0, 0, -1), -1);
 });
+
+test('zemine kadar oyulan tünel suya açılır, yüksek pencere açılmaz', () => {
+  const flow = (y) => {
+    const grid = buildMold('kova', 1 / 48).grid.clone();
+    for (let x = -0.6; x <= 0.6; x += 0.06) grid.sculpt(x, y, 0, 0.14, false);
+    return grid.columns().flow[Math.round(-grid.oz / grid.h) * grid.nx + Math.round(-grid.ox / grid.h)];
+  };
+  assert.equal(flow(0.08), -100);
+  assert.ok(flow(0.5) > 0.3 && flow(0.5) < 0.42, String(flow(0.5)));
+});

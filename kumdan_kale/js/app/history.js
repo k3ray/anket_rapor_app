@@ -7,7 +7,7 @@ export class History {
   rebase() { this.undoList = []; this.redoList = []; this.open = false; this._capture(); this.onChange?.(); }
   _capture() { this.base = { ground: this.field.ground.slice(), firm: this.field.firm.slice(), objects: this.castle.snapshot(), drips: this.castle.drips.slice() }; }
 
-  begin() { this.close(); this.open = true; this.redoList = []; }
+  begin() { this.close(); this.open = true; this.redoList = []; this.onChange?.(); }
 
   /** Açık adımı kapatır; değişiklik yoksa kaydetmez. */
   close() {

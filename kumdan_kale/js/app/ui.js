@@ -84,13 +84,15 @@ export class UI {
   }
 
   async photo() {
+    // İzin çözümlemesi uzun sürebilir: pencere açılırken başlatılır
+    if (window.claude?.use) this.downloads ??= window.claude.use('downloads').catch(() => null);
     const blob = await this.app.photograph(), url = URL.createObjectURL(blob), img = $('foto-resim');
     if (img.src) URL.revokeObjectURL(img.src); img.src = url;
     const now = new Date(), day = now.toLocaleDateString('tr-TR', { day: 'numeric', month: 'long', year: 'numeric' }), name = `kumdan-kale-${now.getTime()}.png`, save = $('foto-kaydet');
     $('foto-not').textContent = `Kumdan kalem, ${day}`; save.hidden = false; save.textContent = 'Resmi kaydet';
     save.onclick = async () => {
-      if (window.claude?.use) {
-        const downloads = await Promise.race([window.claude.use('downloads'), new Promise((r) => setTimeout(r, 4000, null))]);
+      if (this.downloads) {
+        const downloads = await Promise.race([this.downloads, new Promise((r) => setTimeout(r, 4000, null))]);
         try { if (!downloads) throw new Error('indirme yok'); await downloads.save({ filename: name, data: blob }); save.textContent = 'Kaydedildi'; } catch { save.hidden = true; $('foto-not').textContent = 'Kaydetmek için resme basılı tut veya sağ tıkla.'; }
       } else { const a = el('a', { href: url, download: name }); a.click(); }
     };

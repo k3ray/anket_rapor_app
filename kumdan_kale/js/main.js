@@ -161,7 +161,7 @@ class App {
   redo() { this.game.cancel(); this.game.select(null); if (this.history.redo()) this.queueSave(); }
   reset() { this.game.cancel(); this.game.select(null); this.castle.restore([]); this.castle.setDrips([]); this.field.reset(); this.maps.restart(); this.history.rebase(); this.queueSave(); }
   async sample() { this.reset(); await buildSample(this); this.history.rebase(); this.queueSave(); }
-  setQuality(name) { remember.set('kk-kalite', name); this.save().finally(() => { const u = new URL(location.href); u.searchParams.delete('kalite'); location.replace(u); }); }
+  setQuality(name) { remember.set('kk-kalite', name); this.save().finally(() => { if (!params.has('kalite')) { location.reload(); return; } const u = new URL(location.href); u.searchParams.delete('kalite'); location.replace(u); }); }
 
   async restore(data) {
     await Promise.all(data.objects.filter((o) => o.kind === 'mold').map((o) => this.store.load(o.type, o.n)));

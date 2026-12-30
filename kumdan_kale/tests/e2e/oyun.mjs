@@ -85,8 +85,24 @@ try {
   await page.locator('#geri').tap(); check('geri al yıkılanı getirir', (await state()).some((q) => q.id === o[2].id));
   await page.locator('#yinele').tap(); check('yinele tekrar yıkar', !(await state()).some((q) => q.id === o[2].id));
 
+  await page.evaluate(() => { delete window.kumdanKale.pipeline.render; });
+  await page.locator('#foto').tap(); await page.waitForSelector('#foto-kutu[open]', { timeout: 60000 });
+  const photo = await page.evaluate(async () => {
+    const img = document.getElementById('foto-resim'); await img.decode(); const c = document.createElement('canvas'); c.width = c.height = 32; const x = c.getContext('2d'); x.drawImage(img, 0, 0, 32, 32);
+    const d = x.getImageData(0, 0, 32, 32).data; let low = 255, high = 0; for (let i = 0; i < d.length; i += 4) { low = Math.min(low, d[i]); high = Math.max(high, d[i]); } return { w: img.naturalWidth, h: img.naturalHeight, low, high };
+  });
+  check('fotoğraf boş değildir', photo.h === 1920 && photo.high - photo.low > 60, JSON.stringify(photo));
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 15000 }), page.locator('#foto-kaydet').tap()]);
+  check('fotoğraf dosyaya kaydedilir', /^kumdan-kale-\d+\.png$/.test(file.suggestedFilename()), file.suggestedFilename());
+  if (process.env.FOTO) await file.saveAs(process.env.FOTO);
+  await page.locator('#foto-kutu [data-kapat]').tap(); await page.evaluate(() => { window.kumdanKale.pipeline.render = () => {}; });
+
   const count = (await state()).length, ok = await page.evaluate(() => window.kumdanKale.save());
   await boot(''); check('kumsal kaydedilip geri yüklenir', ok && (await state()).length === count, String((await state()).length));
+  await Promise.all([page.waitForURL((u) => !u.searchParams.has('kalite')), page.evaluate(() => { window.kumdanKale.setQuality('dengeli'); })]);
+  await page.waitForFunction(() => !document.getElementById('arayuz').hidden, null, { timeout: 90000 });
+  await page.evaluate(() => { const a = window.kumdanKale; a.renderer.setAnimationLoop(null); a.pipeline.render = () => {}; document.getElementById('yukleme')?.remove(); });
+  check('kalite değişince kumsal korunur', (await state()).length === count && (await page.evaluate(() => window.kumdanKale.quality.name)) === 'dengeli', String((await state()).length));
   await page.locator('#menu').tap(); await page.locator('#yeni').tap(); await page.locator('#onay-evet').tap();
   check('yeni kumsal her şeyi temizler', (await state()).length === 0);
   assert.deepEqual(errors, []); console.log('✓ sayfa hatası yok');

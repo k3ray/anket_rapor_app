@@ -55,7 +55,8 @@ export class Pipeline {
     for (const t of [this.scene, this.lit, ...(this.down || []), ...(this.up || [])]) t?.dispose();
     this.scene = target(w, h, { depthBuffer: true, samples: this.quality.msaa });
     this.scene.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
-    this.lit = target(w, h, { depthBuffer: true });
+    this.lit = target(w, h, { depthBuffer: true }); // kendi derinliği: saydam kalıp da netlikte hesaba katılır
+    this.lit.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     this.down = []; this.up = [];
     for (let i = 0, a = w, b = h; i < 5; i++) { a = Math.max(2, a >> 1); b = Math.max(2, b >> 1); this.down.push(target(a, b)); if (i < 4) this.up.push(target(a, b)); }
   }
@@ -78,7 +79,7 @@ export class Pipeline {
       this.pUp.render(r, this.up[i]); src = this.up[i];
     }
     const f = this.pFinal.uniforms;
-    f.uColor.value = this.lit.texture; f.uDepth.value = this.scene.depthTexture; f.uSoft.value = this.down[1].texture; f.uBloom.value = this.up[0].texture;
+    f.uColor.value = this.lit.texture; f.uDepth.value = this.lit.depthTexture; f.uSoft.value = this.down[1].texture; f.uBloom.value = this.up[0].texture;
     this.uniforms.uNearFar.value.set(camera.near, camera.far);
     this.pFinal.render(r, output);
   }

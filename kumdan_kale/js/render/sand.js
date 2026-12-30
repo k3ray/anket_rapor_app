@@ -11,8 +11,9 @@ export function installSoftShadows(samples) {
     {
       float px = 1.0 / shadowMapSize.x, ang = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
       float z = shadowCoord.z, sum = 0.0, cnt = 0.0; const float GA = 2.3999632;
+      // Örnekler merkeze yığılır: ince çubukların temas gölgesi kaçmaz
       for (int i = 0; i < 10; i++) {
-        float r = sqrt((float(i) + 0.5) / 10.0) * 0.007, a = float(i) * GA + ang;
+        float q = float(i) / 9.0, r = q * q * 0.007, a = float(i) * GA + ang;
         float d = unpackRGBAToDepth(texture2D(shadowMap, shadowCoord.xy + r * vec2(cos(a), sin(a))));
         if (d < z - 0.0009) { sum += d; cnt += 1.0; }
       }

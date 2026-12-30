@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Kumdan Kale</title>
+<meta name="claude:search" content="Çocuklar için tarayıcıda çalışan gerçekçi 3B kumdan kale oyunu. Oyuncu kalıplarla kule, sur, kapı ve köprü basar, üst üste koyar, kumu kazar, denizden kanal açıp kalenin etrafına su çeker, bayrak ve deniz kabuğuyla süsler. Güneşli kumsal, dalgalar ve plastik oyuncaklarla çizilmiştir. Telefonda dokunarak oynanır. Diğer adlar: sandcastle builder, sandbox oyunu, plaj oyunu.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#7fc3dd">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231c8fb5'/%3E%3Cpath d='M7 27V9h4v3h3V9h4v3h3V9h4v18z' fill='%23f0c98a'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;600;700;800&display=swap">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<canvas id="sahne" aria-label="Kumsal oyun alanı"></canvas>
+
+<div id="yukleme" role="status">
+  <svg viewBox="0 0 220 190" aria-hidden="true">
+    <defs><clipPath id="dolgu"><rect id="dolgu-kutu" x="0" y="190" width="220" height="190"/></clipPath>
+      <path id="kale" d="M20 184V92h10v10h10V92h10v10h10V92h10v30h20V52h10v12h12V52h16v12h12V52h10v70h20V92h10v10h10V92h10v10h10V92h10v92h-72v-24a18 18 0 0 0-36 0v24z"/></defs>
+    <use href="#kale" fill="#fff" opacity=".35"/><use href="#kale" fill="#e2b676" clip-path="url(#dolgu)"/>
+    <path d="M110 52V14l30 10-30 10" fill="none" stroke="#fff" stroke-width="4" stroke-linejoin="round"/>
+  </svg>
+  <h1>Kumdan Kale</h1>
+  <p id="yukleme-metin">Kumsal hazırlanıyor</p>
+</div>
+
+<div id="arayuz" hidden>
+  <header>
+    <div class="grup">
+      <button id="geri" aria-label="Geri al" title="Geri al (Ctrl+Z)" disabled><svg viewBox="0 0 24 24"><path d="M9 5 4 10l5 5M4.5 10H14a5.5 5.5 0 0 1 0 11h-3"/></svg></button>
+      <button id="yinele" aria-label="Yinele" title="Yinele (Ctrl+Y)" disabled><svg viewBox="0 0 24 24"><path d="m15 5 5 5-5 5M19.5 10H10a5.5 5.5 0 0 0 0 11h3"/></svg></button>
+    </div>
+    <div class="grup">
+      <button id="gez" aria-label="Kamerayı döndür" title="Kamerayı döndür" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M12 7c5 0 9 1.700 9 4s-4 4-9 4-9-1.700-9-4 4-4 9-4zM12 3v5M12 14v7M9.500 18.500 12 21l2.500-2.500"/></svg></button>
+      <button id="gun" aria-label="Günün saatini değiştir" title="Günün saati"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.200"/><path d="M12 2.500v2.700M12 18.800v2.700M2.500 12h2.700M18.800 12h2.700M5.300 5.300l1.900 1.900M16.800 16.800l1.900 1.900M5.300 18.700l1.900-1.900M16.800 7.200l1.900-1.900"/></svg></button>
+      <button id="foto" aria-label="Fotoğraf çek" title="Fotoğraf çek"><svg viewBox="0 0 24 24"><path d="M4 8h3.500L9 5.500h6L16.500 8H20a1.500 1.500 0 0 1 1.500 1.500v8A1.500 1.500 0 0 1 20 19H4a1.500 1.500 0 0 1-1.500-1.500v-8A1.500 1.500 0 0 1 4 8z"/><circle cx="12" cy="13" r="3.500"/></svg></button>
+      <button id="ses" aria-label="Sesi kapat" title="Ses" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M4 9.500v5h3.500L12 18.500v-13L7.500 9.500z"/><path class="dalga" d="M15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/><path class="carpi" d="m16 9.500 5 5M21 9.500l-5 5"/></svg></button>
+      <button id="menu" aria-label="Menü" title="Menü"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    </div>
+  </header>
+
+  <p id="ipucu" role="status"></p>
+
+  <footer>
+    <section id="tepsi" aria-label="Araç seçenekleri"></section>
+    <nav id="araclar" aria-label="Araçlar"></nav>
+  </footer>
+</div>
+
+<dialog id="menu-kutu" aria-labelledby="menu-baslik">
+  <h2 id="menu-baslik">Menü</h2>
+  <button id="yeni" class="buyuk kirmizi">Yeni kumsal aç</button>
+  <button id="ornek" class="buyuk">Örnek kaleyi kur</button>
+  <fieldset><legend>Görüntü</legend><div id="kalite" class="secenek"></div></fieldset>
+  <h3>Nasıl oynanır</h3>
+  <ul>
+    <li><b>Kalıp:</b> kalıbı seç, kuma dokun, sürükleyip yerini ayarla, bırak. Bir kulenin üstüne dokunursan oraya oturur.</li>
+    <li><b>Sur:</b> bir kuleden diğerine sürükle, duvar kendiliğinden uzar.</li>
+    <li><b>Su getirmek:</b> Kaz aracıyla denizden kaleye doğru kanal aç. İki üç kez üstünden geçersen dalgalar içeri akar.</li>
+    <li><b>Oymak:</b> Kaz aracıyla kuleye dokunursan pencere veya tünel açılır.</li>
+    <li><b>Kamera:</b> gökyüzünden sürükle ya da döndürme düğmesini aç. İki parmakla kaydır, yakınlaş, çevir. Farede sağ tuş döndürür, tekerlek yakınlaştırır.</li>
+  </ul>
+  <p class="kucuk">Kumsalın bu tarayıcıda kendiliğinden kaydedilir.</p>
+  <button class="buyuk mavi" data-kapat>Oyuna dön</button>
+</dialog>
+
+<dialog id="onay" aria-labelledby="onay-baslik">
+  <h2 id="onay-baslik">Kumsal temizlensin mi?</h2>
+  <p>Yaptıkların silinir ve kum yeniden düzlenir.</p>
+  <div class="yan"><button class="buyuk" data-kapat>Vazgeç</button><button id="onay-evet" class="buyuk kirmizi">Temizle</button></div>
+</dialog>
+
+<dialog id="foto-kutu" aria-label="Çekilen fotoğraf">
+  <figure><img id="foto-resim" alt="Kumdan kalenin fotoğrafı"><figcaption id="foto-not"></figcaption></figure>
+  <div class="yan"><button class="buyuk" data-kapat>Kapat</button><button id="foto-kaydet" class="buyuk mavi">Resmi kaydet</button></div>
+</dialog>
+
+<noscript>Oyun için JavaScript açık olmalı.</noscript>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

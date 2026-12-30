@@ -33,7 +33,7 @@ export class Game {
     for (const t of Object.values(this.tools)) { t.visible = false; world.add(t); }
     this.ring = this._makeRing(); overlay.add(this.ring);
     this.dripClock = 0; this.falls = new Set();   // süren devrilmeler
-    castle.onWash = (x, y, z) => { for (let k = 0; k < 3; k++) effects.water.emit(x, y + 0.01, z, (Math.random() - 0.5) * 0.5, 0.3 + 0.5 * Math.random(), (Math.random() - 0.5) * 0.5, 0.006 + 0.008 * Math.random(), 0.6); effects.sand.emit(x, y + 0.03, z, 0, 0, 0, 0.012, 1); };
+    castle.onWash = (x, y, z) => { sound.splash(); for (let k = 0; k < 3; k++) effects.water.emit(x, y + 0.01, z, (Math.random() - 0.5) * 0.5, 0.3 + 0.5 * Math.random(), (Math.random() - 0.5) * 0.5, 0.006 + 0.008 * Math.random(), 0.6); effects.sand.emit(x, y + 0.03, z, 0, 0, 0, 0.012, 1); };
   }
   on(fn) { this.listeners.add(fn); }
   emit(type, detail) { for (const f of this.listeners) f(type, detail); }

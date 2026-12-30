@@ -140,7 +140,7 @@ class App {
     this.shared.uTime.value = this.field.time; this.scenery.update(t); this.textures.update(this.renderer, t);
     const moved = this.maps.update(dt);
     if (moved || this.castle.changed || this.effects.busy) { this.renderer.shadowMap.needsUpdate = true; this.castle.changed = false; }
-    this.orbit.update(dt, (x, z) => this.field.sandAt(x, z)); this.sound.update(t, this.game.activeSound);
+    this.orbit.update(dt, (x, z) => this.field.sandAt(x, z)); this.sound.update(this.field.time, this.game.activeSound);
     this.pipeline.uniforms.uTime.value = t; this.pipeline.uniforms.uExposure.value = TIMES[this.time].exposure;
   }
   draw(output = null) { this.pipeline.render(this.world, this.water, this.overlay, this.orbit.camera, output); }

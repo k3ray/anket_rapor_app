@@ -34,7 +34,8 @@ const VERTEX_PARS = /* glsl */`
 uniform sampler2D uSandMap;
 varying vec3 vWP; varying vec3 vTP; varying vec3 vWN; varying float vOcc;
 #ifdef SAND_OBJECT
-attribute float occ;
+attribute float occ, core;
+varying float vCore;
 #endif
 `;
 
@@ -52,7 +53,7 @@ vec4 sandWorld = vec4(transformed, 1.0); vec3 sandNormal = objectNormal; vec3 sa
 #endif
 sandWorld = modelMatrix * sandWorld; vWP = sandWorld.xyz; vTP = sandWorld.xyz - sandOrigin; vWN = normalize(mat3(modelMatrix) * sandNormal);
 #ifdef SAND_OBJECT
-  vOcc = occ;
+  vOcc = occ; vCore = core;
 #else
   vOcc = 1.0;
 #endif
@@ -61,9 +62,12 @@ sandWorld = modelMatrix * sandWorld; vWP = sandWorld.xyz; vTP = sandWorld.xyz - 
 const FRAGMENT_PARS = /* glsl */`
 #include <common>
 ${COMMON}
-uniform sampler2D uGrain, uClump, uSandMap, uSolid, uState, uSurface, uCaustic;
+uniform sampler2D uGrain, uClump, uFoam, uSandMap, uSolid, uState, uSurface, uCaustic;
 uniform float uDamp, uTime; uniform vec3 uSunDir;
 varying vec3 vWP; varying vec3 vTP; varying vec3 vWN; varying float vOcc;
+#ifdef SAND_OBJECT
+varying float vCore;
+#endif
 vec3 sN, sGeo; float sWet, sAO, sUnder, sCav, sNear, sFilm;
 vec4 tri(sampler2D t, vec3 p, vec3 w, out vec3 g) {
   vec4 a = texture2D(t, p.zy), b = texture2D(t, p.xz), c = texture2D(t, p.xy + 0.37);
@@ -90,7 +94,13 @@ const FRAGMENT_ALBEDO = /* glsl */`
   #ifdef SAND_FIELD
     sN = normalize(vec3(-sm.g, 1.0, -sm.b)); loose = sm.a;
   #endif
-  sGeo = sN; vec3 tw = pow(abs(sN), vec3(5.0)); tw /= tw.x + tw.y + tw.z;
+  sGeo = sN; 
+  #ifdef SAND_FIELD
+    vec3 tw = pow(abs(sN) * vec3(1.35, 1.0, 1.35), vec3(5.0));   // yamaçta üstten izdüşüm uzamasın
+  #else
+    vec3 tw = pow(abs(sN), vec3(5.0));
+  #endif
+  tw /= tw.x + tw.y + tw.z;
   vec3 gGrain, gClump, gFine;
   vec4 grain = tri(uGrain, vTP * 2.35, tw, gGrain), clump = tri(uClump, vTP * 0.57, tw, gClump), fine = tri(uClump, vTP * 1.9 + 0.31, tw, gFine);
   float dist = length(vViewPosition); sNear = 1.0 - smoothstep(4.0, 16.0, dist);
@@ -107,7 +117,14 @@ const FRAGMENT_ALBEDO = /* glsl */`
   #else
     vec2 q = fieldUV(vWP.xz + sN.xz * 0.13); vec4 near = texture2D(uSurface, q);
     float base = texture2D(uSandMap, q).r, level = mix(base, near.r, step(0.4, near.g)), rise = vWP.y - level + (clump.b - 0.5) * 0.10;
-    float wet = max(texture2D(uState, q).g * (1.0 - smoothstep(0.0, 0.30, rise)), uDamp * (0.62 + 0.38 * smoothstep(0.35, 0.65, clump.a)));
+    #ifdef SAND_OBJECT
+      // Dip ve oyuk içleri nemli kalır; üst kenarlar ve çıkıntılar önce kurur
+      float hold = 0.80 * (1.0 - smoothstep(0.04, 0.46, vTP.y + (clump.a - 0.5) * 0.9)) + 0.50 * (1.0 - vOcc) + 0.42 * smoothstep(0.42, 0.62, clump.a);
+      float damp0 = clamp(uDamp * (0.16 + hold) + vCore * (0.30 + 0.5 * uDamp), 0.0, 1.0);
+    #else
+      float damp0 = uDamp * (0.62 + 0.38 * smoothstep(0.35, 0.65, clump.a));
+    #endif
+    float wet = max(texture2D(uState, q).g * (1.0 - smoothstep(0.0, 0.30, rise)), damp0);
     sUnder = step(0.4, near.g) * smoothstep(0.0, 0.02, near.r - vWP.y); sFilm = 0.0;
   #endif
   sWet = clamp(max(wet, sUnder) + (fine.b - 0.5) * 0.18 * wet * (1.0 - wet) * 4.0, 0.0, 1.0);
@@ -121,6 +138,19 @@ const FRAGMENT_ALBEDO = /* glsl */`
   col *= mix(vec3(1.0), vec3(1.06, 0.98, 0.88), (grain.a - 0.5) * 1.2);
   sCav = mix(1.0, smoothstep(-0.12, 0.62, grain.b), 0.62) * mix(1.0, 0.62 + 0.76 * clump.b, 0.30 + 0.5 * loose) * mix(1.0, 0.66 + 0.68 * fine.b, 0.35);
   col *= mix(1.0, sCav, 0.62);
+  #ifdef SAND_OBJECT
+    // Kalıba kat kat bastırılan kumun ince tabakaları
+    float bed = vTP.y * 46.0 + (clump.b - 0.5) * 7.0 + (macro - 0.5) * 9.0, seam = smoothstep(0.35, 0.75, fine.a) * (1.0 - abs(sGeo.y));
+    col *= 1.0 + 0.075 * sin(bed) * seam;
+  #endif
+  #if defined(SAND_FIELD) || defined(SAND_OUTER)
+    // Çekilen dalganın bıraktığı köpük izi
+    float left = texture2D(uState, fuv).b;
+    #ifdef SAND_OUTER
+      left *= inside;
+    #endif
+    if (left > 0.01) { vec3 fp = texture2D(uFoam, vWP.xz * 0.62).rgb, fq = texture2D(uFoam, vWP.xz * 1.7 + 0.3).rgb; col = mix(col, vec3(0.80, 0.81, 0.78), smoothstep(1.02 - left * 0.75, 1.30 - left * 0.5, fp.r * 0.62 + fq.g * 0.42 + fp.b * 0.45) * 0.8); }
+  #endif
   #ifdef SAND_OUTER
     float green = smoothstep(2.6, 5.5, vWP.y + 3.0 * (macro - 0.5)) * smoothstep(0.35, 0.8, sGeo.y + 0.5 * (texture2D(uClump, vWP.xz * 0.06).b - 0.4));
     col = mix(col, mix(vec3(0.055, 0.085, 0.025), vec3(0.17, 0.17, 0.065), texture2D(uClump, vWP.xz * 0.11).b), green * 0.92);
@@ -128,9 +158,15 @@ const FRAGMENT_ALBEDO = /* glsl */`
   diffuseColor.rgb = col;
 
   // Ayrıntı normali
-  float gs = mix(0.80, 0.50, sWet) * (1.0 - 0.75 * sFilm), cs = mix(0.17, 0.80, loose) * (1.0 - 0.7 * sFilm);
+  float gs = mix(0.80, 0.50, sWet) * (1.0 - 0.75 * sFilm), cs = mix(0.17, 0.58, loose) * (1.0 - 0.7 * sFilm);
+  #ifdef SAND_OBJECT
+    cs = 0.46; gs *= 1.25;
+  #endif
   vec3 g = gGrain * gs + gClump * cs * 0.8 + gFine * cs * 0.75;
   sN = normalize(sN - (g - sN * dot(g, sN)));
+  #ifdef SAND_OBJECT
+    sN = normalize(sN + vec3(0.0, 0.20 * cos(bed) * seam * sNear, 0.0));
+  #endif
   sAO = heightAO(vWP, normalize(vWN)) * mix(1.0, vOcc, 0.92);
 }
 `;

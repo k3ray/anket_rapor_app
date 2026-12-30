@@ -1,4 +1,4 @@
-// Kum ve su alanı: kazma, dökme, düzleme, kum kayması ve sığ su akışı.
+// Kum ve su alanı: kazma, dökme, düzleme, nem, kum kayması, sığ su akışı ve (isteğe bağlı) aşınma.
 // Çizimden bağımsızdır; Node üzerinde test edilir.
 import { HALF, SIZE, sandboxHeight, swell } from './beach.js';
 import { clamp, lerp, noise3, smoothstep } from './math.js';
@@ -8,6 +8,11 @@ const DRY = 1e-4;             // bu derinliğin altı kuru sayılır
 const GRAVITY = 4.3;
 const FLOOR = -0.95;          // kazılabilecek en alt kot
 const EDGE = 0.55;            // kenarda düzenlemeye kapalı şerit
+const SOAK_STRIPES = 12;      // nem, her adımda satırların 1/12'sinde güncellenir
+const ERODE_STRIPES = 4;
+
+/** Nem taneleri birbirine bağlar: kuru ve suya doymuş kum dağılır, nemli kum tutunur. */
+const bond = (m) => (m < 0.3 ? m / 0.3 : m > 0.85 ? (1.02 - m) / 0.17 : 1);
 
 export class SandField {
   constructor(n) {
@@ -16,6 +21,10 @@ export class SandField {
     const c = n * n;
     this.ground = new Float32Array(c);       // kum yüksekliği
     this.firm = new Float32Array(c).fill(1); // 1: sıkışık/nemli, 0: gevşek
+    this.moist = new Float32Array(c);        // 0: kuru, 0.5: nemli, 1: suya doymuş
+    this.base = new Float32Array(c);         // doğal kumsal; dalga aşındırdıkça buna yaklaşılır
+    this.erosion = false;                    // "Gerçek deniz": su kumu aşındırır, kuruyan duvar dökülür
+    this.version = 0;                        // yüzey her değiştiğinde artar
     this.moldTop = new Float32Array(c).fill(NONE);   // kalıbın en üst noktası
     this.moldFlow = new Float32Array(c).fill(NONE);  // suyu durduran, yere bağlı kısım
     this.drip = new Float32Array(c).fill(NONE);      // damlatılan kum
@@ -38,7 +47,7 @@ export class SandField {
   reset() {
     const { n } = this;
     for (let z = 0, i = 0; z < n; z++) for (let x = 0; x < n; x++, i++) {
-      this.ground[i] = sandboxHeight(this.pos(x), this.pos(z));
+      this.ground[i] = this.base[i] = sandboxHeight(this.pos(x), this.pos(z));
     }
     this.firm.fill(1);
     this.moldTop.fill(NONE); this.moldFlow.fill(NONE); this.drip.fill(NONE);
@@ -46,8 +55,20 @@ export class SandField {
     for (let i = 0; i < n * n; i++) this.depth[i] = Math.max(0, -this.ground[i]);
     this._wet.fill(1); this._wet[n] = this._wet[n + 1] = 0;
     this._qx.fill(0); this._qz.fill(0); this.velX.fill(0); this.velZ.fill(0);
+    this.resetMoisture();
     this.active = null;
     this.groundDirty = true;
+  }
+
+  /** Nemi, kumun deniz seviyesine ve kazı tabanına yakınlığından başlatır. */
+  resetMoisture() {
+    for (let i = 0; i < this.moist.length; i++) this.moist[i] = this.depth[i] > 0.0008 ? 1 : this._restMoisture(i);
+    this.moistDirty = true;
+  }
+  /** Alttan gelen nem: su tablasına ya da kazılmış derinliğe yakın kum tümüyle kurumaz. */
+  _restMoisture(i) {
+    const g = this.ground[i];
+    return Math.max(0.72 * smoothstep(0.17, 0.03, g), 0.42 * smoothstep(0.05, 0.24, this.base[i] - g));
   }
 
   pos(i) { return -HALF + (i + 0.5) * this.dx; }
@@ -83,7 +104,7 @@ export class SandField {
       solid[i] = Math.max(sand, moldFlow[i]);
       top[i] = Math.max(sand, moldTop[i]);
     }
-    this.solidDirty = true;
+    this.solidDirty = true; this.version++;
   }
 
   _touch(rect) {
@@ -121,7 +142,10 @@ export class SandField {
       if (this.covered(i)) return;
       const w = (1 - smoothstep(0.45, 1, d)) * e;
       const target = Math.max(FLOOR, limit, this.ground[i] - amount * w);
-      if (target < this.ground[i]) { removed += this.ground[i] - target; this.ground[i] = target; }
+      if (target < this.ground[i]) {
+        removed += this.ground[i] - target; this.ground[i] = target;
+        this.moist[i] = Math.max(this.moist[i], 0.58 * smoothstep(0.02, 0.12, this.base[i] - target));   // alttaki kum nemlidir
+      }
       this.firm[i] = Math.min(this.firm[i], 0.72 + 0.12 * noise3(wx * 9, 2, wz * 9));
     });
     if (rim > 0 && removed > 0) {
@@ -138,11 +162,12 @@ export class SandField {
   }
 
   /** Kum döker; gevşek kum şev açısına göre koni biçiminde yayılır. */
-  pour(x, z, r, amount) {
+  pour(x, z, r, amount, moisture = 0.04) {
     this._brush(x, z, r, (i, d, e) => {
       const w = (1 - d * d) ** 2 * e;
       this.ground[i] += amount * w;
-      this.firm[i] = lerp(this.firm[i], 0.12, Math.min(1, w * 0.5 + 0.2));
+      const k = Math.min(1, w * 0.5 + 0.2);
+      this.firm[i] = lerp(this.firm[i], 0.12, k); this.moist[i] = lerp(this.moist[i], moisture, k);
     });
   }
 
@@ -181,23 +206,33 @@ export class SandField {
     });
   }
 
+  /** Bir hücredeki kumun durabildiği en dik eğim. */
+  _slope(i) {
+    const m = this.moist[i]; let f = Math.max(this.firm[i], 0.62 * bond(m));
+    if (this.erosion) f *= 0.55 + 0.45 * Math.min(1, m * 3.3);          // kuruyan duvar bağını yitirir
+    const s = 0.62 + 2.3 * f * f;
+    return this.depth[i] > 0.03 ? Math.min(s, this.erosion ? 0.8 : 1.5) : s;
+  }
+  /** İki komşu hücre arasında fazla dik duran kumu aşağı akıtır. */
+  _slide(i, j, dist, share) {
+    const { ground, firm, moist, moldFlow } = this;
+    let hi = i, lo = j, diff = ground[i] - ground[j];
+    if (diff < 0) { hi = j; lo = i; diff = -diff; }
+    if (diff < 0.62 * dist) return 0;                                    // hiçbir kum bundan yatık kaymaz
+    const excess = diff - this._slope(hi) * dist;
+    if (excess <= 0.0004 || moldFlow[i] > ground[i] + 0.01 || moldFlow[j] > ground[j] + 0.01) return 0;
+    const m = excess * share;
+    ground[hi] -= m; ground[lo] += m;
+    firm[lo] = Math.min(firm[lo], lerp(firm[lo], firm[hi], 0.35)); moist[lo] = lerp(moist[lo], moist[hi], 0.2);
+    return m;
+  }
+
   /** Kum kayması: şev açısını aşan kum alçaktaki komşuya akar. */
   relax(passes = 2) {
     const a = this.active;
     if (!a) return 0;
-    const { n, ground, firm, depth, dx } = this;
+    const { n, dx } = this;
     let moved = 0;
-    const pair = (i, j, dist, share) => {
-      let hi = i, lo = j, diff = ground[i] - ground[j];
-      if (diff < 0) { hi = j; lo = i; diff = -diff; }
-      let slope = 0.62 + 2.3 * firm[hi] * firm[hi];
-      if (depth[hi] > 0.03) slope = Math.min(slope, 1.5);
-      const excess = diff - slope * dist;
-      if (excess <= 0.0004 || this.moldFlow[i] > ground[i] + 0.01 || this.moldFlow[j] > ground[j] + 0.01) return;
-      const m = excess * share;
-      ground[hi] -= m; ground[lo] += m; moved += m;
-      firm[lo] = Math.min(firm[lo], lerp(firm[lo], firm[hi], 0.35));
-    };
     const x0 = Math.max(1, a.x0), x1 = Math.min(n - 2, a.x1), z0 = Math.max(1, a.z0), z1 = Math.min(n - 2, a.z1);
     for (let p = 0; p < passes; p++) {
       const flip = p & 1;
@@ -205,8 +240,8 @@ export class SandField {
         const z = flip ? z0 + z1 - zz : zz;
         for (let xx = x0; xx <= x1; xx++) {
           const i = z * n + (flip ? x0 + x1 - xx : xx);
-          pair(i, i + 1, dx, 0.22); pair(i, i + n, dx, 0.22);
-          pair(i, i + n + 1, dx * 1.414, 0.12); pair(i, i + n - 1, dx * 1.414, 0.12);
+          moved += this._slide(i, i + 1, dx, 0.22) + this._slide(i, i + n, dx, 0.22)
+            + this._slide(i, i + n + 1, dx * 1.414, 0.12) + this._slide(i, i + n - 1, dx * 1.414, 0.12);
         }
       }
     }
@@ -223,6 +258,63 @@ export class SandField {
     const max = (0.66 * this.dx) / Math.sqrt(GRAVITY * 0.75);
     const steps = Math.min(4, Math.max(1, Math.ceil(dt / max - 0.15))), h = Math.min(dt / steps, max);
     for (let s = 0; s < steps; s++) this._step(h);
+    this._soak(dt);
+    if (this.erosion) this._erode(dt);
+  }
+
+  /** Islanma, kılcal yayılma ve kuruma. Satırlar sırayla işlenir. */
+  _soak(dt) {
+    const { n, moist, depth, firm } = this, phase = this._soakRow = ((this._soakRow ?? -1) + 1) % SOAK_STRIPES;
+    const h = dt * SOAK_STRIPES, k = Math.min(0.2, (0.0022 * h) / (this.dx * this.dx));
+    for (let z = phase; z < n; z += SOAK_STRIPES) {
+      const up = z > 0 ? -n : 0, down = z < n - 1 ? n : 0;
+      for (let x = 0, i = z * n; x < n; x++, i++) {
+        if (depth[i] > 0.0008) {
+          moist[i] = 1;
+          if (firm[i] < 0.6) firm[i] = Math.min(0.6, firm[i] + h * 0.25);   // su gevşek kumu oturtur
+          continue;
+        }
+        let m = moist[i];
+        m += k * (moist[x > 0 ? i - 1 : i] + moist[x < n - 1 ? i + 1 : i] + moist[i + up] + moist[i + down] - 4 * m);
+        const rest = this._restMoisture(i);
+        if (m > rest) m = Math.max(rest, m - h * 0.022 * (0.3 + m)); else m = Math.min(rest, m + h * 0.05);
+        moist[i] = m;
+      }
+    }
+    if (phase === SOAK_STRIPES - 1) this.moistDirty = true;
+  }
+
+  /** Aşınma: akan su yığılan kumu doğal kumsala kadar taşır, kanal kıyısını alttan oyar. */
+  _erode(dt) {
+    const { n, dx, ground, base, firm, depth, velX, velZ } = this, phase = this._erodeRow = ((this._erodeRow ?? -1) + 1) % ERODE_STRIPES;
+    const h = dt * ERODE_STRIPES, a = this.cell(-HALF + 1.6), b = this.cell(HALF - EDGE - 0.75), x0 = this.cell(-HALF + EDGE + 0.75);
+    let lost = 0;
+    for (let z = a + ((phase - (a % ERODE_STRIPES) + ERODE_STRIPES) % ERODE_STRIPES); z <= b; z += ERODE_STRIPES) {
+      if (!this._wet[z]) continue;
+      for (let x = x0, i = z * n + x; x <= b; x++, i++) {
+        const D = depth[i]; if (D < 0.004) continue;
+        const vx = velX[i], vz = velZ[i], speed = Math.hypot(vx, vz), over = ground[i] - base[i];
+        const j = Math.abs(vx) > Math.abs(vz) ? i + Math.sign(vx) : i + Math.sign(vz) * n;
+        if (speed > 0.10 && !this.covered(i)) {
+          const pick = 0.09 * (speed - 0.10) * h * (1.5 - firm[i]);
+          if (over > 0.003) {
+            const m = Math.min(pick, over * 0.2); ground[i] -= m; lost += m;
+            if (depth[j] > 0.002 && !this.covered(j)) ground[j] += m * 0.8;
+          } else if (over < -0.02) { const m = Math.min(pick * 0.10, -over * 0.01); ground[i] += m; lost += m; }   // dalga kanalı yavaşça doldurur
+        }
+        // Suya değen dik kıyı alttan oyulur
+        for (const [s, d] of [[-1, dx], [1, dx], [-n, dx], [n, dx]]) {
+          const k = i + s, wall = ground[k] - ground[i];
+          if (wall < D + 0.02 || depth[k] > 0.004 || this.covered(k)) continue;
+          const m = Math.min(0.024 * (0.12 + speed) * h * (1.6 - firm[k]), wall * 0.05);
+          ground[k] -= m; ground[i] += m * 0.6; lost += m;
+          this._slide(k, i, d, 0.22); this._slide(k, k + s, d, 0.22);
+        }
+      }
+    }
+    // Çizim haritaları saniyede birkaç kez yenilenir
+    this._worn = (this._worn || 0) + lost; this._wornTime = (this._wornTime || 0) + dt;
+    if (this._wornTime > 0.4 && this._worn > 0.002) { this._worn = this._wornTime = 0; this.groundDirty = true; this.updateSolid(); }
   }
 
   // Yerel atalet yaklaşımıyla sığ su çözümü (Bates ve ark. 2010 düzeni).

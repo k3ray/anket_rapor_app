@@ -3,17 +3,18 @@ import * as THREE from '../../vendor/three.module.min.js';
 import { SandField } from '../core/field.js';
 import { clamp, noise3 } from '../core/math.js';
 import { resolveMold } from '../core/molds.js';
-import { meshGeometry } from '../render/moldStore.js';
 import { sandMaterial } from '../render/sand.js';
 import { decoById, makeDeco } from '../render/toys.js';
 
 const { NONE } = SandField;
 const MAX_DRIPS = 5000;
 const DRY_SECONDS = 100;   // kalıptan çıkan nemli kumun renginin açılma süresi
+const OYMA = 0, EKLEME = 1, KOPMA = 2, KESME = 3;   // yapıya sırayla uygulanan işlem türleri (kayıtta saklanır)
+const WEAK = 0.7;          // tabanın bu oranı kalınca yapı devrilir
 
 export class Castle {
-  constructor(field, store, shared) {
-    this.field = field; this.store = store; this.shared = shared;
+  constructor(field, store, shared, clods) {
+    this.field = field; this.store = store; this.shared = shared; this.clods = clods;
     this.group = new THREE.Group();
     this.objects = new Map(); this.nextId = 1;
     this.drips = []; this.sculpting = new Set();
@@ -49,13 +50,13 @@ export class Castle {
       if (o.ops.length) this._rebuild(o);
     } else o.mesh = makeDeco(o.type, o.seed, this.shared.uTime);
     this.objects.set(o.id, o); this.group.add(o.mesh);
-    this.pose(o); if (o.kind === 'mold') this.stamp(o);
+    this.pose(o); if (o.kind === 'mold') { this.stamp(o); this.litter(o); }
     return o;
   }
 
   remove(o) {
-    this.group.remove(o.mesh); this.objects.delete(o.id); this.sculpting.delete(o);
-    if (o.kind === 'mold') { o.mesh.material.dispose(); o.own?.geometry.dispose(); this.restamp(o); }
+    this.group.remove(o.mesh); this.objects.delete(o.id); this.sculpting.delete(o); this.clods.forget(o.id);
+    if (o.kind === 'mold') { o.mesh.material.dispose(); o.own?.geometry?.dispose(); this.restamp(o); }
     this.changed = true;
   }
 
@@ -69,7 +70,7 @@ export class Castle {
       if (moved || carved) {
         const old = { ...o }; Object.assign(o, s);
         if (carved) this._rebuild(o);
-        this.pose(o); if (o.kind === 'mold') { this.restamp(old); this.stamp(o); }
+        this.pose(o); if (o.kind === 'mold') { this.restamp(old); this.stamp(o); this.litter(o); }
       }
       keep.delete(o.id);
     }
@@ -151,6 +152,9 @@ export class Castle {
     if (Math.abs(o.y - f.sandAt(o.x, o.z)) < 0.12 || o.def.bridge || (o.def.drag && !o.on)) f.seat(o.x, o.z, this.radius(o) + 0.05, o.y + 0.004, this.footprint(o));
   }
 
+  /** Kuma oturan yapının dibine dökülmüş topaklar serper. */
+  litter(o) { if (o.on === null && !o.def.bridge) this.clods.ring(o, this.radius(o), this.footprint(o)); }
+
   /** Bir nesneye dayanan her şey (zincirleme). */
   dependents(o) {
     const out = [];
@@ -162,22 +166,75 @@ export class Castle {
 
   sculpt(o, wx, wy, wz, r, add) {
     const [x, z] = this.toLocal(o, wx, wz), y = (wy - o.y) / o.scale;
-    this._own(o, add);
-    o.ops = [...o.ops, [x, y, z, r / o.scale, add ? 1 : 0].map((v) => Math.round(v * 1e4) / 1e4)];
-    o.own.grid.sculpt(x, y, z, r / o.scale, add); o.own.dirty = true; this.sculpting.add(o);
+    this._own(o, add); this._op(o, [x, y, z, r / o.scale, add ? EKLEME : OYMA]); this.sculpting.add(o);
   }
+  /** İşlemi hacme uygular ve listeye ekler; liste baştan oynatılınca aynı yapı çıkar. */
+  _op(o, op) {
+    op = op.map((v) => Math.round(v * 1e4) / 1e4); const cut = this._apply(o.own.grid, op);
+    if (op[4] === KOPMA && !cut) return null;
+    o.ops = [...o.ops, op]; o.own.dirty = true; o.own.version++;
+    return cut;
+  }
+  _apply(grid, [x, y, z, r, kind]) { return kind === KOPMA ? grid.settle() : kind === KESME ? grid.cut(y) : grid.sculpt(x, y, z, r, kind === EKLEME); }
   _own(o, grow) {
-    if (!o.own) o.own = { grid: o.base.grid.clone(), columns: o.base.columns, geometry: null, grown: false };
+    if (!o.own) o.own = { grid: o.base.grid.clone(), columns: o.base.columns, geometry: null, grown: false, version: 0 };
     if (grow && !o.own.grown) { o.own.grid = o.own.grid.grown(0.34); o.own.grown = true; }
   }
   _rebuild(o) {
-    o.own?.geometry?.dispose(); o.own = null;
+    o.own?.geometry?.dispose(); o.own = null; o.rim = null;
     if (!o.ops.length) { o.mesh.geometry = o.base.geometry; return; }
-    this._own(o, o.ops.some((p) => p[4]));
-    for (const [x, y, z, r, add] of o.ops) o.own.grid.sculpt(x, y, z, r, !!add);
+    this._own(o, o.ops.some((p) => p[4] === EKLEME));
+    for (const op of o.ops) this._apply(o.own.grid, op);
     this._remesh(o); o.own.columns = o.own.grid.columns();
   }
-  _remesh(o) { const old = o.own.geometry; o.own.geometry = meshGeometry(o.own.grid.mesh()); o.mesh.geometry = o.own.geometry; old?.dispose(); o.own.dirty = false; this.changed = true; }
+  _remesh(o) { this._show(o, this.store.mesh(o.own.grid, o.base.grid)); o.own.dirty = false; }
+  _show(o, geometry) { const old = o.own.geometry; o.own.geometry = o.mesh.geometry = geometry; old?.dispose(); this.changed = true; }
+
+  /* ---- Aşınma ve yıkılma ---- */
+
+  /** Desteksiz kalan parçaları düşürür. Zayıf boyun yalnızca "Gerçek deniz" açıkken kopar. @returns {{x,y,z,volume}|null} dünya konumunda düşen parça */
+  settle(o) {
+    let gone = this._op(o, [0, 0, 0, 0, KOPMA]);
+    if (this.field.erosion) {
+      const g = o.own.grid, tall = g.oy + g.ny * g.h, areas = []; for (let y = 0.04; y < tall; y += 0.03) areas.push([y, g.slice(y).area]);
+      let above = 0, neck = null; for (let k = areas.length - 1; k >= 0; k--) { const [y, a] = areas[k]; if (a > 0 && a < above * 0.13) neck = y; above = Math.max(above, a); }
+      if (neck !== null) gone = this._op(o, [0, neck, 0, 0, KESME]) || gone;
+    }
+    if (!gone) return null;
+    const [x, z] = this.toWorld(o, gone.x, gone.z);
+    return { x, y: o.y + gone.y * o.scale, z, volume: gone.volume * o.scale ** 3 };
+  }
+
+  /** "Gerçek deniz": suya değen yapı dipten oyulur. @returns {{object, x, z}|null} tabanı tükenen yapı ve devrileceği yön */
+  weather(dt) {
+    this._weather = (this._weather || 0) + dt;
+    if (!this.field.erosion || this._weather < 0.25) return null;
+    const step = this._weather; this._weather = 0;
+    for (const o of this.objects.values()) if (o.kind === 'mold' && !o.held && !o.falling && !this.sculpting.has(o) && o.mesh.visible && this._wash(o, step)) {
+      const now = o.own.grid.slice(0.05), was = o.base.grid.slice(0.05), [x, z] = this.toWorld({ ...o, x: 0, z: 0 }, was.x - now.x, was.z - now.z);
+      return { object: o, x, z };
+    }
+    return null;
+  }
+  _wash(o, dt) {
+    const f = this.field; let bitten = false;
+    o.rim ||= this.volume(o).grid.rim(0.05, 0.15);
+    for (const p of o.rim) {
+      const gap = 0.05 / o.scale, [x, z] = this.toWorld(o, p.x + p.nx * gap, p.z + p.nz * gap), i = f.index(x, z), level = (f.waterAt(x, z) - o.y) / o.scale;
+      // Su tabana değmese de hemen altındaki kıyıyı yalıyorsa yapının dibi yavaşça boşalır
+      const under = level < 0.008 && level > -0.3 && f.depth[i] > 0.01;
+      if (level > 0.6 || (level < 0.008 && !under)) continue;
+      p.wear += dt * (0.02 + 1.3 * Math.min(1, Math.hypot(f.velX[i], f.velZ[i]))) * (under ? 0.5 : 1) * (0.5 + Math.random());
+      if (p.wear < 1) continue;
+      const r = 0.075 + 0.045 * Math.random(); p.wear = 0; this._own(o, false);
+      this._op(o, [p.x + p.nx * r * 0.6, Math.max(0.02, level * 0.7), p.z + p.nz * r * 0.6, r, OYMA]);
+      p.x -= p.nx * 0.034; p.z -= p.nz * 0.034; bitten = true;
+      this.onWash?.(x, f.waterAt(x, z), z);
+    }
+    if (!bitten) return false;
+    for (const y of [0.03, 0.08, 0.14, 0.2]) if (o.own.grid.slice(y).area < WEAK * o.base.grid.slice(y).area) return true;
+    return false;
+  }
 
   /* ---- Damlatma ---- */
 
@@ -224,16 +281,37 @@ export class Castle {
       if (o.kind === 'mold') { if (o.age <= DRY_SECONDS) { o.age += dt; o.mesh.material.userData.damp.value = 0.58 + 0.42 * Math.exp((-3 * o.age) / DRY_SECONDS); } }
       else if (o.on === null && !o.held) { const y = this.field.sandAt(o.x, o.z); if (Math.abs(y - o.y) > 0.002) { o.y += (y - o.y) * Math.min(1, dt * 14); this.pose(o); } }
     }
+    if (this.clods.update(dt)) this.changed = true;
+    if (!this._meshing) for (const o of this.objects.values()) if (o.own?.dirty && !this.sculpting.has(o)) { this._meshLater(o); break; }
     for (const o of this.sculpting) {
       if (!o.own?.dirty || now < (this._nextMesh || 0)) continue;
       const t = performance.now(); this._remesh(o); this._nextMesh = now + ((performance.now() - t) / 1000) * 2;
       break;
     }
   }
-  /** Oyma bitince su ve istifleme haritalarını yeniler. */
+  /** Aşınan yapının ağını arka planda yeniler. */
+  _meshLater(o) {
+    const { own } = o, version = own.version, job = this.store.meshLater(own.grid, o.base.grid);
+    if (!job) { this._remesh(o); this._columns(o); return; }
+    this._meshing = true;
+    job.then((geometry) => {
+      this._meshing = false; if (!geometry) return;
+      if (o.own !== own || !this.objects.has(o.id)) { geometry.dispose(); return; }
+      this._show(o, geometry); own.dirty = own.version !== version; if (!o.held) this._columns(o);
+    });
+  }
+  _columns(o) { o.own.columns = o.own.grid.columns(); this.restamp(o); this.stamp(o); }
+
+  /** Oyma bitince kopan parçaları düşürür, su ve istifleme haritalarını yeniler. @returns {{object, x, y, z, volume}[]} */
   finishSculpt() {
-    for (const o of this.sculpting) { if (!o.own) continue; if (o.own.dirty) this._remesh(o); o.own.columns = o.own.grid.columns(); this.restamp(o); this.stamp(o); }
+    const fallen = [];
+    for (const o of this.sculpting) {
+      if (!o.own) continue;
+      const gone = this.settle(o); if (gone) fallen.push({ object: o, ...gone });
+      if (o.own.dirty) this._remesh(o); this._columns(o); o.rim = null;
+    }
     this.sculpting.clear();
+    return fallen;
   }
 
   /** Işına en yakın kalıp veya süs. */

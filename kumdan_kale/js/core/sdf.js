@@ -77,6 +77,45 @@ export class SDFGrid {
     }
   }
 
+  /** Zemine bağlı olmayan parçaları siler. @returns {{x,y,z,volume}|null} düşen parçanın ağırlık merkezi ve hacmi */
+  settle() {
+    const { nx, ny, nz, h, oy, data } = this, sz = nx * ny, seen = new Uint8Array(data.length), stack = [];
+    const floor = clamp(Math.round((0.05 - oy) / h), 1, ny - 2);
+    for (let z = 1; z < nz - 1; z++) for (let y = 1; y <= floor; y++) for (let x = 1, i = z * sz + y * nx + 1; x < nx - 1; x++, i++) if (data[i] < 0 && !seen[i]) { seen[i] = 1; stack.push(i); }
+    while (stack.length) {
+      const i = stack.pop();
+      for (const j of [i - 1, i + 1, i - nx, i + nx, i - sz, i + sz]) if (data[j] < 0 && !seen[j]) { seen[j] = 1; stack.push(j); }
+    }
+    return this._drop((i) => !seen[i]);
+  }
+  /** Verilen yüksekliğin üstünü siler. */
+  cut(level) { const { nx, ny, h, oy } = this; return this._drop((i) => oy + (((i / nx) | 0) % ny) * h > level); }
+  _drop(gone) {
+    const { nx, ny, nz, h, data } = this; let c = 0, sx = 0, sy = 0, s = 0;
+    for (let z = 0, i = 0; z < nz; z++) for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++, i++) if (data[i] < 0 && gone(i)) { data[i] = Math.max(h * 0.6, -data[i]); c++; sx += x; sy += y; s += z; }
+    return c > 3 ? { x: this.ox + (sx / c) * h, y: this.oy + (sy / c) * h, z: this.oz + (s / c) * h, volume: c * h ** 3 } : null;
+  }
+
+  /** Verilen yükseklikteki yatay kesit: alan ve ağırlık merkezi. */
+  slice(level) {
+    const { nx, ny, nz, h, ox, oy, oz, data } = this, y = clamp(Math.round((level - oy) / h), 0, ny - 1); let c = 0, sx = 0, s = 0;
+    for (let z = 0; z < nz; z++) for (let x = 0, i = (z * ny + y) * nx; x < nx; x++, i++) if (data[i] < 0) { c++; sx += x; s += z; }
+    return { area: c * h * h, x: c ? ox + (sx / c) * h : 0, z: c ? oz + (s / c) * h : 0 };
+  }
+
+  /** Taban çevresinde yaklaşık eşit aralıklı noktalar; nx, nz dışarı bakar. */
+  rim(level, gap) {
+    const { nx, ny, nz, h, ox, oy, oz, data } = this, y = clamp(Math.round((level - oy) / h), 0, ny - 1), out = [];
+    for (let z = 1; z < nz - 1; z++) for (let x = 1, i = (z * ny + y) * nx + 1; x < nx - 1; x++, i++) {
+      if (data[i] >= 0) continue;
+      const gx = data[i + 1] - data[i - 1], gz = data[i + nx * ny] - data[i - nx * ny];
+      if (data[i + 1] < 0 && data[i - 1] < 0 && data[i + nx * ny] < 0 && data[i - nx * ny] < 0) continue;
+      const px = ox + x * h, pz = oz + z * h, l = Math.hypot(gx, gz) || 1;
+      if (out.every((p) => Math.hypot(p.x - px, p.z - pz) > gap)) out.push({ x: px, z: pz, nx: gx / l, nz: gz / l, wear: 0 });
+    }
+    return out;
+  }
+
   /** Kum eklenebilmesi için çevresinde boşluk açılmış kopya üretir. */
   grown(pad) {
     const g = new SDFGrid([this.ox - pad, this.oy, this.oz - pad, this.ox + (this.nx - 1) * this.h + pad, this.oy + (this.ny - 1) * this.h + pad, this.oz + (this.nz - 1) * this.h + pad], this.h);

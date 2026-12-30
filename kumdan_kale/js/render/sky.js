@@ -5,7 +5,7 @@ import { NOISE, Pass, target } from './glsl.js';
 export const TIMES = {
   oglen: { name: 'Öğlen', azimuth: 148, elevation: 56, sun: [1.0, 0.945, 0.86], power: 5.6, exposure: 0.60, scatter: [0.020, 0.245, 0.285], cover: 0.42, sky: 1.0, warm: 0 },
   ikindi: { name: 'İkindi', azimuth: 128, elevation: 31, sun: [1.0, 0.86, 0.67], power: 5.6, exposure: 0.68, scatter: [0.022, 0.205, 0.235], cover: 0.45, sky: 1.0, warm: 0.12 },
-  gunbatimi: { name: 'Gün batımı', azimuth: -38, elevation: 9.5, sun: [1.0, 0.56, 0.27], power: 4.6, exposure: 0.92, scatter: [0.045, 0.10, 0.115], cover: 0.50, sky: 1.25, warm: 0.85 },
+  gunbatimi: { name: 'Gün batımı', azimuth: -38, elevation: 7.5, sun: [1.0, 0.53, 0.25], power: 4.8, exposure: 0.92, scatter: [0.030, 0.125, 0.225], cover: 0.50, sky: 1.25, warm: 0.85 },
 };
 
 export const SKY_LOOKUP = /* glsl */`
@@ -18,17 +18,19 @@ const BAKE = /* glsl */`${NOISE}
 uniform vec3 uSun; uniform vec3 uSunColor; uniform float uCover, uSteps, uRow0, uRows, uGain, uWarm;
 const float RE = 6371e3, RA = 6471e3;
 vec2 shell(vec3 p, vec3 d, float r) { float b = dot(p, d), c = dot(p, p) - r * r, k = b * b - c; if (k < 0.0) return vec2(1e9, -1e9); k = sqrt(k); return vec2(-b - k, -b + k); }
+float ozone(float h) { return max(0.0, 1.0 - abs(h - 25000.0) / 15000.0); }
 vec3 atmosphere(vec3 d) {
-  const vec3 BR = vec3(5.8e-6, 13.5e-6, 33.1e-6); const float BM = 11e-6;
-  vec3 p = vec3(0, RE + 300.0, 0); float len = shell(p, d, RA).y / 18.0, t = 0.0, oR = 0.0, oM = 0.0;
+  // BO: ozonun yeşil-sarıyı soğurması; gün batımında ufkun yeşile kaçmasını önler
+  const vec3 BR = vec3(5.8e-6, 13.5e-6, 33.1e-6), BO = vec3(0.650e-6, 1.881e-6, 0.085e-6); const float BM = 11e-6;
+  vec3 p = vec3(0, RE + 300.0, 0); float len = shell(p, d, RA).y / 18.0, t = 0.0, oR = 0.0, oM = 0.0, oO = 0.0;
   float mu = dot(d, uSun), g = 0.76, pR = 0.0596831 * (1.0 + mu * mu), pM = 0.1193662 * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
   vec3 sR = vec3(0), sM = vec3(0);
   for (int i = 0; i < 18; i++) {
     vec3 q = p + d * (t + len * 0.5); float h = length(q) - RE, a = exp(-h / 8000.0) * len, b = exp(-h / 1200.0) * len;
-    oR += a; oM += b;
-    float l2 = shell(q, uSun, RA).y / 6.0, t2 = 0.0, lR = 0.0, lM = 0.0;
-    for (int j = 0; j < 6; j++) { float k = length(q + uSun * (t2 + l2 * 0.5)) - RE; lR += exp(-k / 8000.0) * l2; lM += exp(-k / 1200.0) * l2; t2 += l2; }
-    vec3 T = exp(-(BR * (oR + lR) + BM * 1.1 * (oM + lM)));
+    oR += a; oM += b; oO += ozone(h) * len;
+    float l2 = shell(q, uSun, RA).y / 6.0, t2 = 0.0, lR = 0.0, lM = 0.0, lO = 0.0;
+    for (int j = 0; j < 6; j++) { float k = length(q + uSun * (t2 + l2 * 0.5)) - RE; lR += exp(-k / 8000.0) * l2; lM += exp(-k / 1200.0) * l2; lO += ozone(k) * l2; t2 += l2; }
+    vec3 T = exp(-(BR * (oR + lR) + BM * 1.1 * (oM + lM) + BO * (oO + lO)));
     sR += a * T; sM += b * T; t += len;
   }
   return 21.0 * (sR * BR * pR + sM * BM * pM);
@@ -37,7 +39,14 @@ vec3 atmosphere(vec3 d) {
 vec3 clearSky(vec3 d) {
   vec3 c = atmosphere(normalize(vec3(d.x, max(d.y, 0.004), d.z))) * uGain; float l = dot(c, vec3(0.25, 0.6, 0.15));
   float low = exp(-max(d.y, 0.0) * 7.0); vec3 haze = l * mix(vec3(1.10, 1.30, 1.50), vec3(1.16, 0.98, 0.90), uWarm);
-  c = mix(c, haze, low * (1.0 - 0.75 * uWarm)); return max(mix(vec3(dot(c, vec3(0.25, 0.6, 0.15))), c, 1.22), 0.0) * mix(vec3(0.84, 0.98, 1.16), vec3(1.0), uWarm);
+  c = mix(c, haze, low * (1.0 - 0.75 * uWarm));
+  if (uWarm > 0.0) {
+    // Gün batımı: güneş tarafında turuncu, karşı ufukta pembe, tepede mavi-mor
+    float toward = pow(clamp(dot(normalize(d.xz + 1e-4), normalize(uSun.xz)) * 0.5 + 0.5, 0.0, 1.0), 1.6), high = smoothstep(0.02, 0.55, d.y);
+    vec3 tint = mix(mix(vec3(1.10, 0.74, 1.22), vec3(1.28, 0.70, 0.42), toward), vec3(0.86, 0.94, 1.42), high);
+    c *= mix(vec3(1.0), tint, smoothstep(0.1, 0.85, uWarm));
+  }
+  return max(mix(vec3(dot(c, vec3(0.25, 0.6, 0.15))), c, 1.22), 0.0) * mix(vec3(0.84, 0.98, 1.16), vec3(1.0), uWarm);
 }
 float cloud(vec3 p) {
   float y = (p.y - 1300.0) / 1900.0; if (y < 0.0 || y > 1.0) return 0.0;

@@ -15,6 +15,7 @@ import { Water, gridGeometry } from './render/water.js';
 import { Sound } from './app/audio.js';
 import { OrbitCamera } from './app/camera.js';
 import { Castle } from './app/castle.js';
+import { Clods } from './app/clods.js';
 import { Effects } from './app/effects.js';
 import { Game } from './app/game.js';
 import { History } from './app/history.js';
@@ -51,7 +52,7 @@ class App {
     this.maps = new FieldMaps(renderer, this.field, this.textures, q);
     this.sky = new Sky(renderer, q);
     this.shared = {
-      ...this.maps.uniforms, uGrain: { value: this.textures.grain }, uClump: { value: this.textures.clump }, uCaustic: { value: this.textures.caustic },
+      ...this.maps.uniforms, uGrain: { value: this.textures.grain }, uClump: { value: this.textures.clump }, uFoam: { value: this.textures.foam }, uCaustic: { value: this.textures.caustic },
       uTime: { value: 0 }, uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunColor: { value: new THREE.Color() }, uBounce: { value: new THREE.Color() },
     };
     progress(0.1); await breathe();
@@ -76,10 +77,11 @@ class App {
     this.scenery = buildScenery(this.shared, this.sky, q); this.world.add(this.scenery.group);
     progress(0.66, 'Kovalar dolduruluyor'); await breathe();
 
-    this.store = new MoldStore(q.voxel);
-    this.castle = new Castle(this.field, this.store, this.shared); this.world.add(this.castle.group);
+    this.store = new MoldStore(q.voxel, q.crumbs);
+    this.castle = new Castle(this.field, this.store, this.shared, new Clods(this.field, this.shared, q.clods)); this.world.add(this.castle.group, this.castle.clods.mesh);
     this.effects = new Effects(this.world, this.overlay, this.shared, this.field);
     this.history = new History(this.field, this.castle);
+    this.field.erosion = params.has('deniz') || remember.get('kk-deniz') === '1';
     this.sound = new Sound(); this.orbit = new OrbitCamera(); this.pipeline = new Pipeline(renderer, q);
     this.game = new Game({ ...this, element: renderer.domElement });
     this.input = new Input(renderer.domElement, this.game, this.orbit);
@@ -87,7 +89,7 @@ class App {
     this.game.on((type) => { if (type === 'change' || type === 'placed') this.queueSave(); });
 
     let done = 0;
-    const molds = MOLDS.map((m) => this.store.load(m.id, 3).then((item) => { progress(0.66 + (0.32 * ++done) / MOLDS.length); this.ui.setThumb(`k-${m.id}`, this._thumb(new THREE.Mesh(item.geometry, plastic(m.color)))); }));
+    const molds = MOLDS.map((m) => this.store.load(m.id, 3).then((item) => { progress(0.66 + (0.32 * ++done) / MOLDS.length); this.ui.setThumb(`k-${m.id}`, this._thumb(new THREE.Mesh(item.shell, plastic(m.color)))); }));
     await Promise.all(molds);
     for (const d of DECOS) this.ui.setThumb(`s-${d.id}`, this._thumb(makeDeco(d.id, 0.2, { value: 0.6 })));
 
@@ -132,6 +134,7 @@ class App {
   step(dt) {
     this.clock = (this.clock || 0) + dt; const t = this.clock;
     this.game.update(dt, t); this.castle.update(dt, t); this.effects.update(dt);
+    const weak = this.castle.weather(dt); if (weak) this.game.topple(weak);
     this.field.relax(2);
     this.debt = Math.min(3 / 60, (this.debt || 0) + dt); while (this.debt >= 1 / 60) { this.field.stepWater(1 / 60); this.debt -= 1 / 60; }
     this.shared.uTime.value = this.field.time; this.scenery.update(t); this.textures.update(this.renderer, t);
@@ -159,7 +162,7 @@ class App {
 
   undo() { this.game.cancel(); this.game.select(null); if (this.history.undo()) this.queueSave(); }
   redo() { this.game.cancel(); this.game.select(null); if (this.history.redo()) this.queueSave(); }
-  reset() { this.game.cancel(); this.game.select(null); this.castle.restore([]); this.castle.setDrips([]); this.field.reset(); this.maps.restart(); this.history.rebase(); this.queueSave(); }
+  reset() { this.game.cancel(); this.game.select(null); this.castle.restore([]); this.castle.setDrips([]); this.castle.clods.clear(); this.field.reset(); this.maps.restart(); this.history.rebase(); this.queueSave(); }
   async sample() { this.reset(); await buildSample(this); this.history.rebase(); this.queueSave(); }
   setQuality(name) { remember.set('kk-kalite', name); this.save().finally(() => { if (!params.has('kalite')) { location.reload(); return; } const u = new URL(location.href); u.searchParams.delete('kalite'); location.replace(u); }); }
 
@@ -167,8 +170,10 @@ class App {
     await Promise.all(data.objects.filter((o) => o.kind === 'mold').map((o) => this.store.load(o.type, o.n)));
     storage.unpackGround(data, this.field); this.castle.restore(data.objects); this.castle.setDrips(data.drips);
     for (let i = 0; i < this.field.depth.length; i++) this.field.depth[i] = Math.max(0, Math.min(this.field.depth[i], -this.field.solid[i]));
+    this.field.resetMoisture();
     if (data.time in TIMES && data.time !== this.time) await this.setTime(data.time);
   }
+  setErosion(on) { this.field.erosion = on; remember.set('kk-deniz', on ? '1' : '0'); }
   queueSave() { clearTimeout(this._save); this._save = setTimeout(() => this.save(), 1500); }
   save() { return storage.save(storage.pack(this.field, this.castle, this.time)); }
 

@@ -7,7 +7,10 @@ export class History {
   rebase() { this.undoList = []; this.redoList = []; this.open = false; this._capture(); this.onChange?.(); }
   _capture() { this.base = { ground: this.field.ground.slice(), firm: this.field.firm.slice(), objects: this.castle.snapshot(), drips: this.castle.drips.slice() }; }
 
-  begin() { this.close(); this.open = true; this.redoList = []; this.onChange?.(); }
+  begin() {
+    this.close(); if (this.field.erosion) this._capture();   // aradaki aşınma, geri alınan adıma karışmasın
+    this.open = true; this.redoList = []; this.onChange?.();
+  }
 
   /** Açık adımı kapatır; değişiklik yoksa kaydetmez. */
   close() {
@@ -31,7 +34,7 @@ export class History {
     if (rect) {
       const w = rect.x1 - rect.x0 + 1;
       for (let z = rect.z0, k = 0; z <= rect.z1; z++, k += w) { f.ground.set(s.ground.subarray(k, k + w), z * n + rect.x0); f.firm.set(s.firm.subarray(k, k + w), z * n + rect.x0); }
-      f.active = null; f.groundDirty = true; f.updateSolid(rect);
+      f.active = null; f.groundDirty = true; f.updateSolid(rect); this.castle.clods.sweep(rect);
     }
     this.castle.restore(s.objects); this.castle.setDrips(s.drips); this._capture(); this.onChange?.();
   }

@@ -41,6 +41,7 @@ export class UI {
     $('onay-evet').onclick = () => { $('onay').close(); app.reset(); this.hint('Tertemiz bir kumsal'); };
     for (const d of document.querySelectorAll('dialog')) { d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-kapat]')) d.close(); }); }
     for (const [id, name] of Object.entries(QUALITY_NAMES)) { const b = el('button', { type: 'button', textContent: name, onclick: () => app.setQuality(id) }); b.setAttribute('aria-pressed', id === app.quality.name); $('kalite').append(b); }
+    const sea = $('deniz'), mark = () => sea.setAttribute('aria-checked', app.field.erosion); mark(); sea.onclick = () => { app.setErosion(!app.field.erosion); mark(); };
     $('foto').onclick = () => this.photo();
     addEventListener('keydown', (e) => this.key(e));
     this.render();

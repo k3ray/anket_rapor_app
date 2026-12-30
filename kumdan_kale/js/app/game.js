@@ -32,7 +32,8 @@ export class Game {
     this.tools = { kaz: makeShovel(), dok: makeBucket('#e0352b'), su: makeBucket('#1f7fd1'), duzle: makeTrowel() };
     for (const t of Object.values(this.tools)) { t.visible = false; world.add(t); }
     this.ring = this._makeRing(); overlay.add(this.ring);
-    this.dripClock = 0;
+    this.dripClock = 0; this.falls = new Set();   // süren devrilmeler
+    castle.onWash = (x, y, z) => { for (let k = 0; k < 3; k++) effects.water.emit(x, y + 0.01, z, (Math.random() - 0.5) * 0.5, 0.3 + 0.5 * Math.random(), (Math.random() - 0.5) * 0.5, 0.006 + 0.008 * Math.random(), 0.6); effects.sand.emit(x, y + 0.03, z, 0, 0, 0, 0.012, 1); };
   }
   on(fn) { this.listeners.add(fn); }
   emit(type, detail) { for (const f of this.listeners) f(type, detail); }
@@ -98,14 +99,15 @@ export class Game {
     if (s.kind === 'kalip' && this.plan) this._placeMold(this.plan);
     else if (s.kind === 'susle' && this.decoPlan) this._placeDeco(this.decoPlan);
     else if (s.kind === 'move' && s.started) this._drop(s);
-    if (s.kind === 'kaz' || s.kind === 'dok') this.castle.finishSculpt();
+    if (s.kind === 'kaz' || s.kind === 'dok') this._finishSculpt();
     this.pointer = this.pointer && { ...this.pointer, hover: true };
     this._hide(); this.emit('change');
   }
   cancel() {
     const s = this.stroke; this.stroke = null;
     if (s?.kind === 'move' && s.started) { this._restoreMove(s); }
-    if (s && (s.kind === 'kaz' || s.kind === 'dok')) this.castle.finishSculpt();
+    if (s && (s.kind === 'kaz' || s.kind === 'dok')) this._finishSculpt();
+    for (const abort of this.falls) abort();
     this._hide();
   }
   _hide() { this.ghost.visible = false; if (this.preview) this.preview.visible = false; this.plan = this.decoPlan = null; this.ring.visible = false; for (const t of Object.values(this.tools)) t.visible = false; }
@@ -137,7 +139,7 @@ export class Game {
   _preview(hit) {
     if (this.tool === 'kalip') {
       const plan = this._planMold(hit), item = this.store.get(plan.type, plan.n);
-      if (!item) { this.store.load(plan.type, plan.n); if (!this.plan) return; } else { this.plan = plan; this.ghost.geometry = this.ghostDepth.geometry = item.geometry; }
+      if (!item) { this.store.load(plan.type, plan.n); if (!this.plan) return; } else { this.plan = plan; this.ghost.geometry = this.ghostDepth.geometry = item.shell; }
       const g = this.ghost, p = this.plan;
       g.material.color.set(moldById[this.mold].color); g.visible = true; g.position.set(p.x, p.y + 0.02, p.z); g.rotation.y = p.rot; g.scale.setScalar(p.scale);
       return;
@@ -153,7 +155,7 @@ export class Game {
   _placeMold(plan) {
     const o = this.castle.add({ kind: 'mold', ...plan }, { fresh: true }), def = o.def;
     this.castle.seat(o);
-    const shell = new THREE.Mesh(o.base.geometry, shellMaterial(def.color, 1)), h = o.y, tall = (o.base.grid.ny * o.base.grid.h - 0.1) * o.scale, R = this.castle.radius(o);
+    const shell = new THREE.Mesh(this.store.get(o.type, o.n).shell, shellMaterial(def.color, 1)), h = o.y, tall = (o.base.grid.ny * o.base.grid.h - 0.1) * o.scale, R = this.castle.radius(o);
     shell.rotation.y = o.rot; shell.scale.setScalar(o.scale); this.overlay.add(shell); o.mesh.visible = false;
     const stages = { tap1: false, tap2: false, open: false };
     this.sound.thud(); this.effects.burst(o.x, h, o.z, R * 0.75, 26, 0.5);
@@ -221,27 +223,87 @@ export class Game {
   }
   _drop(s) {
     const c = this.castle, o = s.object; this.transform(o, { y: s.y ?? o.y });
-    for (const g of s.group) { g.held = false; if (g.kind === 'mold') c.stamp(g); }
+    for (const g of s.group) { g.held = false; if (g.kind === 'mold') { c.stamp(g); c.litter(g); } }
     if (o.kind === 'mold') { if (!o.on) c.seat(o); this.sound.thud(); this.effects.burst(o.x, o.y, o.z, c.radius(o) * 0.7, 22, 0.45); } else this.sound.click();
     this.history.close();
   }
   _restoreMove(s) { const o = s.object; o.on = s.origin.on; this.transform(o, s.origin); for (const g of s.group) { g.held = false; if (g.kind === 'mold') this.castle.stamp(g); } this.history.close(); }
 
+  /** Oyma bitti: kopan parça kum yığınına dönüşür, dayanağı kalmayanlar düşer. */
+  _finishSculpt() {
+    for (const g of this.castle.finishSculpt()) {
+      const r = Math.cbrt(g.volume) * 0.62; this.sound.crumble();
+      for (let k = 0; k < 4; k++) this.effects.burst(g.x, g.y + (k - 1.5) * r * 0.4, g.z, r * 0.6, 22, 0.55, 0.022);
+      this._heap(g.x, g.z, r, g.volume);
+      this._unsupported(g.object);
+    }
+  }
+  /** Yıkılan kum yere nemli, gevşek bir yığın ve topaklar bırakır. */
+  _heap(x, z, r, volume) {
+    const reach = Math.max(0.2, r * 1.2), layers = 10, each = Math.min(0.09, (volume * 0.75) / (layers * reach * reach));
+    for (let k = 0; k < layers; k++) { const a = Math.random() * 6.283, q = r * 0.7 * Math.random(); this.field.pour(x + Math.cos(a) * q, z + Math.sin(a) * q, reach * (0.6 + 0.5 * Math.random()), each, 0.4); }
+    this.castle.clods.scatter(x, z, reach * 1.35, Math.min(80, Math.round(30 + 160 * r)), 0.045);
+  }
+  /** Altındaki yükseklik azalan nesneleri yeni zeminlerine indirir. */
+  _unsupported(o) {
+    const c = this.castle;
+    for (const q of [...c.objects.values()].filter((p) => p.on === o.id).sort((m, n) => m.y - n.y)) {
+      if (q.y - this._floor(q) > 0.12) this._fall(q);
+    }
+  }
+
+  /** Dibi oyulan yapı eğilip devrilir, üstündekilerle birlikte dağılır. */
+  topple({ object: o, x, z }) {
+    const c = this.castle, group = [o, ...c.dependents(o)], pivot = new THREE.Group(), l = Math.hypot(x, z) || 1, axis = new THREE.Vector3(z / l, 0, -x / l), R = c.radius(o) * 0.5;
+    if (this.selected && group.includes(this.selected)) this.select(null);
+    for (const g of group) { g.falling = true; if (g.kind === 'mold') c.restamp(g, new Set(group)); }
+    pivot.position.set(o.x + (x / l) * R, o.y, o.z + (z / l) * R); c.group.add(pivot); pivot.updateMatrixWorld(true); for (const g of group) pivot.attach(g.mesh);
+    this.sound.crumble();
+    let done = false;
+    const land = () => { done = true; this.falls.delete(land); for (const g of group) { c.group.attach(g.mesh); g.falling = false; if (!c.objects.has(g.id)) { c.group.remove(g.mesh); continue; } c.pose(g); if (g.kind === 'mold') c.stamp(g); } c.group.remove(pivot); };
+    this.falls.add(land);
+    this.effects.animate(1.05, (k) => { if (done) return; pivot.quaternion.setFromAxisAngle(axis, 0.62 * k * k * k + 0.012 * Math.sin(k * 40) * (1 - k)); pivot.position.y = o.y - 0.07 * k * k; c.changed = true; }, () => {
+      if (done) return;                                       // geri alma veya araç değişimi devrilmeyi kesti
+      land();
+      const own = !this.history.open; if (own) this.history.begin();
+      const lean = (g) => (g.y - o.y) * 0.5;
+      for (const g of group.reverse()) if (c.objects.has(g.id)) {
+        const d = lean(g); g.x = clamp(g.x + (x / l) * d, -LIMIT, LIMIT); g.z = clamp(g.z + (z / l) * d, -LIMIT, LIMIT);
+        if (g.kind === 'mold') this.crumble(g, false); else { g.on = null; if (g.up) g.up = null; g.y = this.field.topAt(g.x, g.z); c.pose(g); }
+      }
+      if (own) this.history.close(); this.emit('change');
+    });
+  }
+
   /** Yıkar: yapı kuma dönüşür, üstündekiler aşağı düşer. */
-  crumble(o) {
-    const c = this.castle, above = [...c.objects.values()].filter((q) => q.on === o.id);
+  crumble(o, drop = true) {
+    const c = this.castle, above = drop ? [...c.objects.values()].filter((q) => q.on === o.id) : [];
     if (o.kind === 'deco') { c.remove(o); this.sound.click(); return; }
     const R = c.radius(o), tall = (o.base.grid.ny * o.base.grid.h - 0.1) * o.scale, y = o.y;
     c.remove(o); this.sound.crumble();
     for (let k = 0; k < 7; k++) this.effects.burst(o.x, y + (tall * k) / 7, o.z, R * (0.2 + 0.4 * Math.random()), 24, 0.7, 0.026);
     // Yıkılan kum yere gevşek bir yığın bırakır
     const [a, b] = o.def.footprint || [R * 0.7, R * 0.7];
-    for (let k = 0; k < 14; k++) { const [x, z] = c.toWorld(o, (Math.random() * 2 - 1) * a * 0.75, (Math.random() * 2 - 1) * b * 0.75); this.field.pour(x, z, (0.16 + 0.16 * Math.random()) * Math.max(0.7, o.scale), Math.min(0.12, tall * 0.11)); }
-    for (const q of above.sort((m, n) => m.y - n.y)) {
-      const target = q.kind === 'mold' ? c.rest(q.type, q.x, q.z, { rot: q.rot, scale: q.scale, n: q.n || 3 }) : this.field.topAt(q.x, q.z), from = q.y; q.on = null; if (q.up) q.up = null;
-      const { group, old } = this.transform(q, { y: target }); this._restamp(group, old); if (q.kind === 'mold') c.seat(q);
-      const start = from - target; if (start > 0.03) this.effects.animate(Math.min(0.6, Math.sqrt(start / 5)), (k) => { for (const g of group) { g.mesh.position.y = g.y + start * (1 - k * k); } c.changed = true; }, () => { this.sound.thud(); this.effects.burst(q.x, target, q.z, 0.3, 14, 0.4); });
-    }
+    for (let k = 0; k < 14; k++) { const [x, z] = c.toWorld(o, (Math.random() * 2 - 1) * a * 0.75, (Math.random() * 2 - 1) * b * 0.75); this.field.pour(x, z, (0.16 + 0.16 * Math.random()) * Math.max(0.7, o.scale), Math.min(0.12, tall * 0.11), 0.4); }
+    c.clods.scatter(o.x, o.z, R * 1.5, 60, 0.05);
+    for (const q of above.sort((m, n) => m.y - n.y)) this._fall(q);
+  }
+  /** Nesnenin altındaki yüzeyin yüksekliği; nesnenin ve üstündekilerin kendisi sayılmaz. */
+  _floor(q) {
+    const c = this.castle; if (q.kind !== 'mold') return this.field.topAt(q.x, q.z);
+    const own = [q, ...c.dependents(q)].filter((g) => g.kind === 'mold'), skip = new Set(own);
+    for (const g of own) c.restamp(g, skip);
+    const y = c.rest(q.type, q.x, q.z, { rot: q.rot, scale: q.scale, n: q.n || 3 });
+    for (const g of own) c.stamp(g);
+    return y;
+  }
+  /** Dayanağı kalmayan nesneyi (üstündekilerle) altındaki yüzeye düşürür. */
+  _fall(q) {
+    const c = this.castle, from = q.y, target = this._floor(q);
+    q.on = null; if (q.up) q.up = null;
+    const { group, old } = this.transform(q, { y: target }); this._restamp(group, old); if (q.kind === 'mold') c.seat(q);
+    const start = from - target; if (start <= 0.03) return;
+    this.effects.animate(Math.min(0.6, Math.sqrt(start / 5)), (k) => { for (const g of group) { g.mesh.position.y = g.y + start * (1 - k * k); } c.changed = true; }, () => { this.sound.thud(); this.effects.burst(q.x, target, q.z, 0.3, 14, 0.4); });
   }
 
   /* ---- Sürekli araçlar ---- */
@@ -275,7 +337,8 @@ export class Game {
       else if (kind === 'duzle') f.flatten(x, z, r * 1.15, s.level, Math.min(1, (6 * dt + 1.2 * travel) / steps));
       else f.addWater(x, z, r * 0.8, (0.5 * dt) / steps);
     }
-    if (kind === 'kaz') { this.castle.clearDrips(p.x, p.z, r * 0.9); if (Math.random() < 0.7) this.effects.burst(p.x, f.sandAt(p.x, p.z), p.z, r * 0.7, 2, 0.45, 0.016); }
+    if (kind === 'kaz') { this.castle.clearDrips(p.x, p.z, r * 0.9); if (Math.random() < 0.7) this.effects.burst(p.x, f.sandAt(p.x, p.z), p.z, r * 0.7, 2, 0.45, 0.016);
+      s.crumbs = (s.crumbs || 0) + travel + 0.3 * dt; while (s.crumbs > 0.045) { s.crumbs -= 0.045; const a = Math.random() * 6.283, q = r * (0.95 + 0.55 * Math.random()), x = p.x + Math.cos(a) * q, z = p.z + Math.sin(a) * q; if (this._inside({ x, z }) && f.waterAt(x, z) < -1) this.castle.clods.add(x, z, 0.007 + 0.026 * Math.random() ** 2.5); } }
     s.last.copy(p);
   }
 

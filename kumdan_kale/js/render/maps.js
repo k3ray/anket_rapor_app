@@ -25,7 +25,7 @@ const SOLID = /* glsl */`uniform sampler2D uTop; uniform float uN;
 void main() { ivec2 p = ivec2(gl_FragCoord.xy); float s = uN / float(textureSize(uTop, 0).x); o = vec4(texelFetch(uTop, ivec2(vec2(p) + 0.5), 0).r); }`;
 
 const STATE = /* glsl */`
-uniform sampler2D uPrev, uWater, uFoam; uniform float uN, uDx, uDt, uTime, uInit;
+uniform sampler2D uPrev, uWater, uFoam, uMoist; uniform float uN, uDx, uDt, uTime, uInit;
 vec4 W(ivec2 p) { return texelFetch(uWater, clamp(p, ivec2(0), ivec2(int(uN) - 1)), 0); }
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy); vec4 c = W(p), l = W(p - ivec2(1, 0)), r = W(p + ivec2(1, 0)), u = W(p - ivec2(0, 1)), d = W(p + ivec2(0, 1));
@@ -40,13 +40,12 @@ void main() {
   float src = smoothstep(0.35, 1.5, conv) * 2.6 * shallow + smoothstep(0.13, 0.32, length(slope)) * smoothstep(0.12, 0.4, sp) * 3.0 * smoothstep(0.004, 0.02, D);
   src += smoothstep(0.35, 0.9, sp) * (1.0 - smoothstep(0.01, 0.05, D)) * 1.6 * smoothstep(0.001, 0.004, D);
   foam = D > 0.0015 ? min(1.4, foam + src * uDt) * (1.0 - uDt * mix(0.34, 1.1, smoothstep(0.12, 0.4, D))) : foam * (1.0 - uDt * 0.75);
-  // Islaklık: suyun değdiği kum ıslanır, kılcal yayılır ve yavaşça kurur
-  float w = texture(uPrev, vUv).g, k = min(0.2, 0.0022 * uDt / (uDx * uDx));
-  float around = texture(uPrev, vUv + vec2(px, 0)).g + texture(uPrev, vUv - vec2(px, 0)).g + texture(uPrev, vUv + vec2(0, px)).g + texture(uPrev, vUv - vec2(0, px)).g;
-  w += k * (around - 4.0 * w); w -= uDt * 0.022 * (0.3 + w);
-  w = max(w, smoothstep(0.0004, 0.003, D));
-  if (uInit > 0.5) { foam = 0.0; w = max(smoothstep(0.17, 0.05, c.a), step(0.002, D)); }
-  o = vec4(clamp(foam, 0.0, 1.4), clamp(w, 0.0, 1.0), 0.0, 1.0);
+  // Islaklık: nem hesabı simülasyondadır; burada kareler arasında yumuşatılır, suyun değdiği yer hemen ıslanır
+  vec4 prev = texture(uPrev, vUv); float M = texture(uMoist, vUv).r, w = max(mix(prev.g, M, min(1.0, uDt * 2.5)), smoothstep(0.0004, 0.003, D));
+  // Çekilen dalganın kumda bıraktığı köpük izi
+  float left = D > 0.006 ? prev.b * (1.0 - min(1.0, uDt * 5.0)) : max(prev.b * (1.0 - uDt * 0.17), min(foam, 1.0) * smoothstep(0.0001, 0.0012, D));
+  if (uInit > 0.5) { foam = 0.0; left = 0.0; w = max(M, step(0.002, D)); }
+  o = vec4(clamp(foam, 0.0, 1.4), clamp(w, 0.0, 1.0), clamp(left, 0.0, 1.0), 1.0);
 }`;
 
 const FILL = /* glsl */`
@@ -90,6 +89,7 @@ export class FieldMaps {
     this.groundTex = data(n, THREE.RGFormat, 2);
     this.topTex = data(n, THREE.RedFormat, 1);
     this.waterTex = data(n, THREE.RGBAFormat, 4);
+    this.moistTex = new THREE.DataTexture(new Uint8Array(n * n), n, n, THREE.RedFormat, THREE.UnsignedByteType); this.moistTex.minFilter = this.moistTex.magFilter = THREE.LinearFilter; this.moistTex.unpackAlignment = 1;
     this.sand = target(fine, fine);
     this.solid = target(n, n, { format: THREE.RGBAFormat, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
     this.state = [target(n, n), target(n, n)];
@@ -99,7 +99,7 @@ export class FieldMaps {
     this.pSand = new Pass(SAND, { uGround: { value: this.groundTex }, uN: N, uDx: D });
     this.pSolid = new Pass(SOLID, { uTop: { value: this.topTex }, uN: N });
     this.pState = new Pass(COMMON + STATE, {
-      uPrev: { value: null }, uWater: { value: this.waterTex }, uFoam: { value: textures.foam }, uN: N, uDx: D, uDt: { value: 0 }, uTime: { value: 0 }, uInit: { value: 1 },
+      uPrev: { value: null }, uWater: { value: this.waterTex }, uFoam: { value: textures.foam }, uMoist: { value: this.moistTex }, uN: N, uDx: D, uDt: { value: 0 }, uTime: { value: 0 }, uInit: { value: 1 },
     });
     this.pFill = new Pass(FILL, { uWater: { value: this.waterTex }, uGround: { value: this.groundTex }, uN: N });
     this.pSurface = new Pass(SURFACE, { uFill: { value: this.fill.texture }, uN: N, uDx: D });
@@ -126,6 +126,7 @@ export class FieldMaps {
       this.topTex.image.data.set(f.top); this.topTex.needsUpdate = true; f.solidDirty = false; changed = true;
       this.pSolid.render(r, this.solid);
     }
+    if (f.moistDirty) { const m = this.moistTex.image.data; for (let i = 0; i < n * n; i++) m[i] = f.moist[i] * 255; this.moistTex.needsUpdate = true; f.moistDirty = false; }
     const w = this.waterTex.image.data, { depth, velX, velZ, solid } = f;
     for (let i = 0, j = 0; i < n * n; i++, j += 4) { w[j] = depth[i]; w[j + 1] = velX[i]; w[j + 2] = velZ[i]; w[j + 3] = solid[i]; }
     this.waterTex.needsUpdate = true;

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { addCrumbs } from '../js/core/crumbs.js';
 import { MOLDS, buildMold } from '../js/core/molds.js';
 
 /** Kapalı ağda her yönlü kenarın tam bir ters eşi bulunur; imzalı hacim pozitiftir. */
@@ -74,4 +75,24 @@ test('zemine kadar oyulan tünel suya açılır, yüksek pencere açılmaz', () 
   };
   assert.equal(flow(0.08), -100);
   assert.ok(flow(0.5) > 0.3 && flow(0.5) < 0.42, String(flow(0.5)));
+});
+
+test('havada kalan parça düşer, bağlı yapı yerinde kalır', () => {
+  const grid = buildMold('kova', 1 / 48).grid.clone();
+  assert.equal(grid.settle(), null, 'sağlam kuleden parça koptu');
+  for (let x = -0.6; x <= 0.6; x += 0.05) for (let z = -0.6; z <= 0.6; z += 0.05) grid.sculpt(x, 0.5, z, 0.08, false);
+  const gone = grid.settle();
+  assert.ok(gone && gone.y > 0.6 && gone.volume > 0.05, JSON.stringify(gone));
+  assert.equal(grid.slice(0.8).area, 0); assert.ok(grid.slice(0.2).area > 0.3);
+});
+
+test('taneler ağı değiştirmez, oyulmayan yerde aynı kalır', () => {
+  const { grid, mesh } = buildMold('kova', 1 / 48), a = addCrumbs(mesh, grid.h, 200);
+  assert.equal(a.solid, mesh.index.length); assert.ok(a.index.length > a.solid + 24 * 100);
+  assert.ok(a.index.every((i) => i < a.ao.length) && a.position.every(Number.isFinite));
+  assert.equal(addCrumbs(mesh, grid.h, 0).index.length, mesh.index.length);
+  const carved = grid.clone(); carved.sculpt(0.45, 0.8, 0, 0.12, false);
+  const b = addCrumbs(carved.mesh(), grid.h, 200), low = (m) => { const s = new Set(); for (let v = m.position.length / 3 - 1; v >= 0 && s.size < 1e6; v--) { const y = m.position[v * 3 + 1]; if (y < 0.3 && y > 0.05) s.add([...m.position.slice(v * 3, v * 3 + 3)].map((q) => q.toFixed(4)).join()); } return s; };
+  const p = low(a), q = low(b); let same = 0; for (const k of p) if (q.has(k)) same++;
+  assert.ok(same / p.size > 0.98, `${same}/${p.size}`);
 });
